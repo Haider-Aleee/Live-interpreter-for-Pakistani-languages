@@ -6,8 +6,8 @@ import {
   useParticipantAttributes,
 } from "@livekit/components-react";
 import { Track, type RemoteParticipant } from "livekit-client";
-import { NATIVE_LANG, PARTICIPANT_LANG_ATTR } from "@/lib/config";
-import { getLanguageByCode } from "@/lib/languages";
+import { PARTICIPANT_LANG_ATTR } from "@/lib/config";
+import { getLanguage } from "@/lib/languages";
 import { MicOffIcon } from "./icons";
 
 export default function ParticipantTile({
@@ -23,12 +23,10 @@ export default function ParticipantTile({
   const isSpeaking = useIsSpeaking(participant);
   const { attributes } = useParticipantAttributes({ participant });
   const speakerLang = attributes?.[PARTICIPANT_LANG_ATTR];
-  const langInfo = speakerLang ? getLanguageByCode(speakerLang) : undefined;
+  const langInfo = getLanguage(speakerLang);
 
-  // True iff we should be hearing their voice via the agent's translator
-  // track right now — i.e., we want translation AND their lang differs.
-  const needsTranslation =
-    myLang !== NATIVE_LANG && !!speakerLang && speakerLang !== myLang;
+  // True when we hear their voice through the translator's track.
+  const needsTranslation = !!speakerLang && speakerLang !== myLang;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -102,7 +100,7 @@ export default function ParticipantTile({
         <span className="tile-name-text">{displayName}</span>
         {langInfo && (
           <span className="tile-badge" title={langInfo.name}>
-            <span aria-hidden>{langInfo.flag}</span>
+            <span>{langInfo.name}</span>
             {needsTranslation ? `→ ${myLang.toUpperCase()}` : langInfo.code.toUpperCase()}
           </span>
         )}

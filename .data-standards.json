@@ -1,0 +1,6 @@
+{
+  "warn_only": ["D9-no-deleted-at"],
+  "notes": {
+    "D9-no-deleted-at": "Owner decision 2026-12-31: deleting a meeting must remove its participants' names, transcripts and flags (BUILD_PROMPT section 7 and Phase 5), so rows are hard-deleted, not soft-deleted. See docs/decisions/0004-meetings.md. Owner: repository maintainer."
+  }
+}

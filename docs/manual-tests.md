@@ -25,3 +25,44 @@ Each phase adds its steps here.
 4. Listen to both items for that clip (echo on and off). Note whether English words inside an
    Urdu sentence survive in each.
 5. Give the score sheet to bilingual scorers (section 5), then run `summarise.py` (section 6).
+
+## Before Phases 2 and 3: one-time setup (test project)
+
+1. **Supabase** (a test project): run `supabase/migrations/0001_init.sql` in the SQL editor.
+   In Authentication > URL configuration, set the Site URL to your app URL and add
+   `http://localhost:3000/auth/callback` (and the deployed URL's `/auth/callback`) to the
+   redirect URLs. Copy the project URL, publishable key and secret key into `.env.local`.
+2. **LiveKit Cloud** (a test project): copy the URL, API key and secret into both `.env.local`
+   and `translator/.env.local`. Optional for now: add a webhook to
+   `<app URL>/api/webhooks/livekit`.
+3. Generate two long random strings for `GUEST_SESSION_SECRET` and `INTERNAL_API_SECRET`
+   (same `INTERNAL_API_SECRET` in both env files), e.g.
+   `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+4. In `translator/.env.local` set `ENGINE=gemini`, `GEMINI_API_KEY`, `GEMINI_VOICE=Kore`,
+   `APP_URL=http://localhost:3000`.
+5. Run `pnpm dev` (web and worker together). The worker refuses to start and names every
+   missing variable if anything is unset.
+
+## Phase 2: five-minute Urdu-English call
+
+1. Create an online meeting, open its link on two devices (laptop + phone, or two browsers),
+   with earphones on both.
+2. Join one as Urdu, one as English. Unmute both.
+3. Speak for five minutes in turns, mixing English words into Urdu.
+   Expected: each person hears the other in their own language, in a preset voice (not the
+   speaker's own voice), with captions in their language; Urdu captions are right-to-left.
+4. Note anything wrong: missing words, English words dropped from Urdu sentences, delays.
+
+## Phase 3: meetings
+
+1. Open `/host`: you are sent to sign in. Enter your email, open the link from the email.
+   Expected: you land on "Your meetings".
+2. Create a meeting with a glossary term and "Save transcript" on. Expected: the share page
+   shows a large QR code, the link and the code.
+3. Scan the QR code with a phone on mobile data. Expected: the join page shows the title and
+   says a transcript is saved. Join with earphones confirmed (room mode).
+4. In a private window (no sign-in), open `/host`. Expected: sent to sign-in.
+5. Sign in as a second email and open the first host's `/host/<id>` URL. Expected: "not found".
+6. End the meeting from the share page. Expected: people in it see "Meeting ended"; the link
+   now shows "Meeting ended".
+7. Try to join a sixth person. Expected: "This meeting is full (5 people)."

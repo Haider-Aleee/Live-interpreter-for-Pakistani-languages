@@ -1,6 +1,6 @@
 "use client";
 
-import { PICKER_LANGUAGES, getLanguageByCode } from "@/lib/languages";
+import { availableLanguages, getLanguage } from "@/lib/languages";
 import { ChevronDownIcon } from "./icons";
 
 export default function LanguagePill({
@@ -10,15 +10,12 @@ export default function LanguagePill({
   value: string;
   onChange: (lang: string) => void;
 }) {
-  const current = getLanguageByCode(value);
+  const current = getLanguage(value);
 
   return (
     <label className="lang-pill">
-      <span className="lang-pill-prefix">Lang</span>
-      <span className="lang-pill-flag" aria-hidden>
-        {current?.flag ?? "🌐"}
-      </span>
-      <span className="lang-pill-name">{current?.name ?? "Pick language"}</span>
+      <span className="lang-pill-prefix">Language</span>
+      <span className="lang-pill-name">{current?.name ?? "Choose"}</span>
       <span className="lang-pill-chevron" aria-hidden>
         <ChevronDownIcon />
       </span>
@@ -26,11 +23,12 @@ export default function LanguagePill({
         className="lang-pill-select"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        aria-label="Listening language"
+        aria-label="Your language (for speaking and listening)"
       >
-        {PICKER_LANGUAGES.map((l) => (
+        {availableLanguages().map((l) => (
           <option key={l.code} value={l.code}>
-            {l.flag} {l.name}
+            {l.name}
+            {l.code !== "en" ? ` (${l.nativeName})` : ""}
           </option>
         ))}
       </select>

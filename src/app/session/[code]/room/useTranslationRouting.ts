@@ -9,11 +9,10 @@ import {
   type RemoteTrackPublication,
   Track,
 } from "livekit-client";
-import { NATIVE_LANG, PARTICIPANT_LANG_ATTR } from "@/lib/config";
+import { PARTICIPANT_LANG_ATTR, TRANSLATION_TRACK_PREFIX } from "@/lib/config";
 
-// Translator-track name format set by the Python agent in
-// translator/src/session.py: f"tx:{speaker_identity}:{target_lang}"
-const TRANSLATION_TRACK_PREFIX = "tx:";
+// Translator tracks are named tx:<speaker identity>:<target language>
+// (translator/src/config.py translation_track_name).
 
 function parseTranslationTrackName(
   name: string,
@@ -30,19 +29,12 @@ function parseTranslationTrackName(
 }
 
 /**
- * Subscribes/unsubscribes to audio tracks based on the listener's chosen
- * language. Encodes the routing predicate from grill Q8:
+ * Subscribes to the right audio for the listener's language (online mode,
+ * BUILD_PROMPT §6). Room-mode rules arrive in Phase 4.
  *
- *   for each remote participant P (human or agent):
- *     - if P is human and (myLang === 'none' OR P.lang === myLang):
- *         subscribe to mic; never subscribe to a translator track for P
- *     - if P is human and P.lang !== myLang:
- *         unsubscribe from mic; the agent's translator track will cover us
- *     - if P is the agent:
- *         for each of P's audio tracks:
- *           subscribe iff target_lang === myLang AND
- *                        source_identity belongs to a peer whose lang !== myLang
- *           else unsubscribe
+ *   - Speaker uses my language: original audio.
+ *   - Speaker uses another language: the translated track only.
+ *   - My own voice is never played (it is never a remote track).
  */
 export function useTranslationRouting(myLang: string) {
   const room = useRoomContext();
@@ -90,7 +82,7 @@ export function useTranslationRouting(myLang: string) {
 
 function applyHumanSubscriptions(p: RemoteParticipant, myLang: string) {
   const theirLang = p.attributes?.[PARTICIPANT_LANG_ATTR];
-  const hearNative = myLang === NATIVE_LANG || theirLang === myLang;
+  const hearNative = theirLang === myLang;
 
   for (const pub of p.audioTrackPublications.values()) {
     if (pub.source !== Track.Source.Microphone) continue;
@@ -107,11 +99,6 @@ function applyAgentSubscriptions(
     const parsed = parseTranslationTrackName(pub.trackName);
     if (!parsed) {
       // Not a translation track (e.g., agent state audio). Don't touch.
-      continue;
-    }
-
-    if (myLang === NATIVE_LANG) {
-      setSubscribed(pub, false);
       continue;
     }
 

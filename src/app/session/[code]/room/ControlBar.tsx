@@ -21,15 +21,18 @@ export default function ControlBar({
   inviteUrl,
   captionsOpen,
   onToggleCaptions,
+  allowCamera,
 }: {
   onLeave: () => void;
   inviteUrl: string;
   captionsOpen: boolean;
   onToggleCaptions: () => void;
+  allowCamera: boolean;
 }) {
   const { localParticipant, microphoneTrack, cameraTrack } = useLocalParticipant();
   const room = useRoomContext();
   const [copied, setCopied] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
 
   const micOn = !!microphoneTrack && !microphoneTrack.isMuted;
   const camOn =
@@ -38,7 +41,18 @@ export default function ControlBar({
     !cameraTrack.isMuted;
 
   async function toggleMic() {
-    await localParticipant.setMicrophoneEnabled(!micOn);
+    try {
+      await localParticipant.setMicrophoneEnabled(!micOn, {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      });
+      setMicError(null);
+    } catch {
+      setMicError(
+        "Your microphone is blocked. Allow it in your browser's site settings, then tap again.",
+      );
+    }
   }
   async function toggleCam() {
     await localParticipant.setCameraEnabled(!camOn);
@@ -59,18 +73,25 @@ export default function ControlBar({
 
   return (
     <div className="control-bar">
+      {micError && (
+        <p className="control-error" role="alert">
+          {micError}
+        </p>
+      )}
       <CtrlButton
         active={micOn}
         onClick={toggleMic}
-        label={micOn ? "Mic on" : "Mic off"}
+        label={micOn ? "Mic on (tap to mute)" : "Muted (tap to speak)"}
         icon={micOn ? <MicOnIcon /> : <MicOffIcon />}
       />
-      <CtrlButton
-        active={camOn}
-        onClick={toggleCam}
-        label={camOn ? "Camera on" : "Camera off"}
-        icon={camOn ? <CamOnIcon /> : <CamOffIcon />}
-      />
+      {allowCamera && (
+        <CtrlButton
+          active={camOn}
+          onClick={toggleCam}
+          label={camOn ? "Camera on" : "Camera off"}
+          icon={camOn ? <CamOnIcon /> : <CamOffIcon />}
+        />
+      )}
       <CtrlButton
         active={captionsOpen}
         onClick={onToggleCaptions}

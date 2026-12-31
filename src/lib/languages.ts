@@ -1,41 +1,45 @@
-import { NATIVE_LANG } from "./config";
+export const LANG_CODES = ["ur", "pa", "en"] as const;
+export type LangCode = (typeof LANG_CODES)[number];
 
 export interface Language {
-  code: string;
-  name: string;
-  flag: string;
+  code: LangCode;
+  name: string; // English name, for the English interface
+  nativeName: string;
+  dir: "rtl" | "ltr";
+  htmlLang: string; // value for the lang attribute
 }
 
-/** Listener's choice for "no translation, hear everyone natively." */
-export const NATIVE_OPTION: Language = {
-  code: NATIVE_LANG,
-  name: "None — Native",
-  flag: "👂",
+export const LANGUAGES: Record<LangCode, Language> = {
+  ur: { code: "ur", name: "Urdu", nativeName: "اردو", dir: "rtl", htmlLang: "ur" },
+  pa: {
+    code: "pa",
+    name: "Punjabi",
+    nativeName: "پنجابی",
+    dir: "rtl",
+    // Pakistani Punjabi in Shahmukhi (Arabic) script.
+    htmlLang: "pa-Arab",
+  },
+  en: { code: "en", name: "English", nativeName: "English", dir: "ltr", htmlLang: "en" },
 };
 
-export const SUPPORTED_LANGUAGES: Language[] = [
-  { code: "en", name: "English", flag: "🇺🇸" },
-  { code: "es", name: "Spanish", flag: "🇪🇸" },
-  { code: "fr", name: "French", flag: "🇫🇷" },
-  { code: "de", name: "German", flag: "🇩🇪" },
-  { code: "it", name: "Italian", flag: "🇮🇹" },
-  { code: "pt", name: "Portuguese", flag: "🇧🇷" },
-  { code: "ja", name: "Japanese", flag: "🇯🇵" },
-  { code: "ko", name: "Korean", flag: "🇰🇷" },
-  { code: "zh", name: "Chinese", flag: "🇨🇳" },
-  { code: "ar", name: "Arabic", flag: "🇸🇦" },
-  { code: "hi", name: "Hindi", flag: "🇮🇳" },
-  { code: "ru", name: "Russian", flag: "🇷🇺" },
-  { code: "tr", name: "Turkish", flag: "🇹🇷" },
-  { code: "nl", name: "Dutch", flag: "🇳🇱" },
-  { code: "pl", name: "Polish", flag: "🇵🇱" },
-  { code: "sv", name: "Swedish", flag: "🇸🇪" },
-];
+/** Punjabi stays off until it passes the language test (BUILD_PROMPT Phase 1). */
+export function isPunjabiEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_ENABLE_PUNJABI === "true";
+}
 
-/** Options shown in the pre-flight language picker. */
-export const PICKER_LANGUAGES: Language[] = [...SUPPORTED_LANGUAGES, NATIVE_OPTION];
+export function availableLanguages(punjabi = isPunjabiEnabled()): Language[] {
+  return (["ur", "en", "pa"] as const)
+    .filter((c) => c !== "pa" || punjabi)
+    .map((c) => LANGUAGES[c]);
+}
 
-export function getLanguageByCode(code: string): Language | undefined {
-  if (code === NATIVE_OPTION.code) return NATIVE_OPTION;
-  return SUPPORTED_LANGUAGES.find((lang) => lang.code === code);
+export function getLanguage(code: string | undefined | null): Language | undefined {
+  return code && code in LANGUAGES ? LANGUAGES[code as LangCode] : undefined;
+}
+
+/** Gurmukhi script block. Most Pakistani readers cannot read it (BUILD_PROMPT §8). */
+const GURMUKHI = /[\u0A00-\u0A7F]/;
+
+export function containsGurmukhi(text: string): boolean {
+  return GURMUKHI.test(text);
 }

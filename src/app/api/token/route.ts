@@ -1,79 +1,48 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  AccessToken,
-  RoomConfiguration,
-  RoomAgentDispatch,
-} from "livekit-server-sdk";
+import { NextResponse } from "next/server";
+import { GUEST_COOKIE } from "@/lib/config";
+import { decodeGuestSession, encodeGuestSession, guestCookieOptions } from "@/lib/guest-session";
+import { jsonError, parseBody } from "@/lib/http";
+import { joinMeeting } from "@/lib/meetings";
+import { clientKey, LIMITS, rateLimit } from "@/lib/rate-limit";
+import { route } from "@/lib/route";
+import { joinRequestSchema } from "@/lib/schemas";
 
-// Session caps (mirrors src/lib/config.ts on the client). Hardcoded here to
-// avoid a runtime import cycle; keep these in sync if you change them in one place.
-const SESSION_TTL_SECONDS = 4 * 60 * 60; // 4h hard cap per grill Q21
-const EMPTY_ROOM_TIMEOUT = 60; // close empty rooms after 60s
-const DEPARTURE_TIMEOUT = 30; // close after last person leaves
-const MAX_PARTICIPANTS = 8; // room cap per grill Q21
-// Must match agent_name in translator/src/agent.py. Using "gemini-translator"
-// instead of the generic "translator" to avoid colliding with stale Cloud
-// Agents that may already be registered under "translator".
-const TRANSLATOR_AGENT_NAME = "gemini-translator";
-
-export async function GET(req: NextRequest) {
-  const room = req.nextUrl.searchParams.get("room");
-  const identity = req.nextUrl.searchParams.get("identity");
-  const displayName =
-    req.nextUrl.searchParams.get("name")?.trim() || identity || "";
-
-  if (!room || !identity) {
-    return NextResponse.json(
-      { error: "Missing room or identity parameter" },
-      { status: 400 },
-    );
+/**
+ * Join a meeting: takes join code, name, language and consent. Records the
+ * participant, sets the guest cookie and returns a LiveKit token. The token's
+ * room configuration dispatches the translator when the room is created.
+ */
+export const POST = route(async (req, _ctx, b) => {
+  const limit = rateLimit(`token:${clientKey(req.headers)}`, LIMITS.token);
+  if (!limit.ok) {
+    return jsonError(429, "rate_limited", "Too many attempts; try again shortly", {
+      retryAfterSeconds: limit.retryAfterSeconds,
+    });
   }
+  const body = await parseBody(req, joinRequestSchema);
+  if (!body.ok) return body.response;
 
-  const apiKey = process.env.LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET;
-  const serverUrl = process.env.LIVEKIT_URL;
+  const host = await b.auth.getHost(req.cookies);
+  const guest = decodeGuestSession(req.cookies.get(GUEST_COOKIE)?.value, b.guestSecret);
+  const result = await joinMeeting(b, body.data, { host, guest });
+  if (!result.ok) return jsonError(result.status, result.code, result.message);
 
-  if (!apiKey || !apiSecret || !serverUrl) {
-    return NextResponse.json(
-      { error: "LiveKit credentials not configured" },
-      { status: 500 },
-    );
-  }
-
-  const at = new AccessToken(apiKey, apiSecret, {
-    identity,
-    name: displayName,
-    ttl: SESSION_TTL_SECONDS,
+  const res = NextResponse.json(
+    {
+      token: result.token,
+      serverUrl: result.serverUrl,
+      participantId: result.participant.id,
+      isHost: result.isHost,
+      meeting: result.meeting,
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+  res.cookies.set({
+    ...guestCookieOptions,
+    value: encodeGuestSession(
+      { participantId: result.participant.id, meetingId: result.meeting.id },
+      b.guestSecret,
+    ),
   });
-
-  // Peer model (grill Q7): every participant can publish audio + video and
-  // subscribe; can update their own attributes (used to broadcast their
-  // chosen language to the agent + other peers).
-  at.addGrant({
-    roomJoin: true,
-    room,
-    canPublish: true,
-    canPublishData: true,
-    canSubscribe: true,
-    canUpdateOwnMetadata: true,
-  });
-
-  // Dispatch the Python translator agent when the room is created (grill Q9).
-  // RoomConfiguration is only applied on first creation; subsequent token
-  // mints for an existing room are ignored by LiveKit. So idempotent.
-  at.roomConfig = new RoomConfiguration({
-    agents: [
-      new RoomAgentDispatch({
-        agentName: TRANSLATOR_AGENT_NAME,
-        metadata: JSON.stringify({ sessionId: room }),
-      }),
-    ],
-    emptyTimeout: EMPTY_ROOM_TIMEOUT,
-    departureTimeout: DEPARTURE_TIMEOUT,
-    maxParticipants: MAX_PARTICIPANTS,
-  });
-
-  const token = await at.toJwt();
-
-  return NextResponse.json({ token, serverUrl });
-}
+  return res;
+});

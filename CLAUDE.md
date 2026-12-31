@@ -9,8 +9,9 @@ The approved brief is `BUILD_PROMPT.md`; departures from it are recorded in `doc
 
 | What | Command |
 | --- | --- |
-| Every check (lint, types, tests for web and worker) | `pnpm check` |
+| Every check (lint, types, unit tests, worker tests, browser tests) | `pnpm check` |
 | Web checks only | `pnpm check:web` (`lint`, `typecheck`, `test`) |
+| Browser tests only | `pnpm test:e2e` (Playwright; first run `pnpm exec playwright install chromium`) |
 | Worker checks only | `pnpm check:worker` (ruff check, ruff format check, pytest) |
 | Install everything | `pnpm install` then `cd translator && uv sync` |
 | Run web + worker locally | `pnpm dev` |
@@ -22,6 +23,14 @@ Python 3.12 from `translator/.python-version`; uv downloads it if needed.
 
 Worker tests always run with `ENGINE=fake` and no Gemini key (`translator/tests/conftest.py`),
 so they need no credentials and cost nothing. CI (`.github/workflows/ci.yml`) runs the same checks.
+
+## Swapping providers and models
+
+- Translation model: one module in `translator/src/engines/` plus one registry line;
+  see `translator/src/engines/README.md`.
+- Database, host sign-in, LiveKit: one module each behind the contracts in `src/lib/`;
+  `src/lib/backend.ts` is the only file that names them. `BACKEND=memory` is the test set
+  (refused in production).
 
 ## Rules that must always hold
 

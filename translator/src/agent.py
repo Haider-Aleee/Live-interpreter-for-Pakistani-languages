@@ -31,8 +31,8 @@ load_dotenv(".env.local")
 
 server = AgentServer()
 
-# Dispatch name. Must match TRANSLATOR_AGENT_NAME in src/lib/livekit.ts.
-AGENT_NAME = "gemini-translator"
+# Dispatch name. Must match TRANSLATOR_AGENT_NAME in src/lib/config.ts.
+AGENT_NAME = "meeting-interpreter"
 
 
 @server.rtc_session(agent_name=AGENT_NAME)
