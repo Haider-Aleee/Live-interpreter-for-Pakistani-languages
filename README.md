@@ -1,5 +1,7 @@
 # Live Translate
 
+> Live meeting interpreter for Urdu, Punjabi and English. Started from [livekit-examples/gemini-live-translate](https://github.com/livekit-examples/gemini-live-translate) (MIT). See `BUILD_PROMPT.md` for the project brief.
+
 Multi-language video calls. Everyone picks their language. Translation spins up on demand.
 
 Powered by [LiveKit Agents](https://docs.livekit.io/agents/) (Python worker) and the [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).

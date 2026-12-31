@@ -67,3 +67,5 @@ exports/
 
 # local Claude Code settings
 .claude/settings.local.json
+# .claude/skills holds machine-local links to .agents/skills (recreated by the skills CLI)
+.claude/skills/
