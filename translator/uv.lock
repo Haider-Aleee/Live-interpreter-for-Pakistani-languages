@@ -597,7 +597,6 @@ dependencies = [
     { name = "livekit-agents" },
     { name = "pydantic" },
     { name = "python-dotenv" },
-    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -614,7 +613,6 @@ requires-dist = [
     { name = "livekit-agents", specifier = "~=1.5" },
     { name = "pydantic", specifier = ">=2" },
     { name = "python-dotenv" },
-    { name = "websockets", specifier = ">=13" },
 ]
 
 [package.metadata.requires-dev]

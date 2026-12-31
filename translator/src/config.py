@@ -1,43 +1,100 @@
-"""Constants for the translation agent."""
+"""Constants for the translator worker. Engine and model settings live in
+`engines/` (ENGINE selects one); nothing here names a model."""
 
 from __future__ import annotations
 
-# --- Gemini Live ---
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 
-GEMINI_MODEL = "gemini-3.5-live-translate-preview"
+from engines import load_engine_factory
+from engines.base import (
+    INPUT_CHUNK_MS,
+    INPUT_SAMPLE_RATE,
+    OUTPUT_SAMPLE_RATE,
+    EngineFactory,
+    MissingSettingsError,
+)
 
-# Gemini Live API audio formats.
-GEMINI_INPUT_SAMPLE_RATE = 16000  # Gemini expects 16kHz mono PCM in
-GEMINI_OUTPUT_SAMPLE_RATE = 24000  # Gemini emits 24kHz mono PCM out
-AUDIO_CHANNELS = 1
+# --- Languages -------------------------------------------------------------
 
-# --- LiveKit ---
+# Every participant has one language, used for speaking and listening.
+LANGUAGES = ("ur", "pa", "en")
 
-# Track attribute keys for translator-published tracks.
-TRACK_ATTR_KIND = "kind"
-TRACK_ATTR_SOURCE_IDENTITY = "source_identity"
-TRACK_ATTR_TARGET_LANG = "target_lang"
-
-# Marker value for the `kind` attribute on translator tracks.
-TRANSLATION_TRACK_KIND = "translation"
-
-# Participant attribute carrying each participant's chosen language.
+# Participant attribute carrying each participant's language.
 PARTICIPANT_LANG_ATTR = "lang"
 
-# Sentinel meaning "no translation, native passthrough."
-NATIVE_LANG = "none"
+# --- Audio (engine contract) -------------------------------------------------
 
-# --- Router behavior ---
+ENGINE_INPUT_SAMPLE_RATE = INPUT_SAMPLE_RATE
+ENGINE_OUTPUT_SAMPLE_RATE = OUTPUT_SAMPLE_RATE
+ENGINE_CHUNK_MS = INPUT_CHUNK_MS
+AUDIO_CHANNELS = 1
+
+# --- LiveKit naming ------------------------------------------------------------
+
+CAPTION_TOPIC = "lk.translation"
+
+
+def translation_track_name(speaker_identity: str, target_lang: str) -> str:
+    """Translated tracks are named tx:<speaker identity>:<target language>."""
+    return f"tx:{speaker_identity}:{target_lang}"
+
+
+def agent_status_attr(speaker_identity: str, target_lang: str) -> str:
+    """Agent attribute carrying one pair's status: active, reconnecting,
+    paused or unavailable. Empty when the pair is closed."""
+    return f"tx_status:{speaker_identity}:{target_lang}"
+
+
+# --- Router behaviour -----------------------------------------------------------
 
 # Debounce window for room state changes before reconciling sessions.
 RECONCILE_DEBOUNCE_SEC = 0.25
 
-# How long to keep a session warm after its last demand disappears
-# (speaker mutes, or the last listener for a target language leaves).
+# Close a session this long after its speaker mutes (BUILD_PROMPT §5).
 SESSION_GRACE_SEC = 10.0
 
-# --- Gemini connection ---
+# --- Reconnects -------------------------------------------------------------------
 
-# Exponential backoff schedule for reconnecting a failed Gemini session.
-GEMINI_RECONNECT_BACKOFF_SEC = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0]
-GEMINI_MAX_FAILURES_BEFORE_LONG_BACKOFF = 5
+RECONNECT_BACKOFF_SEC = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0]
+# Audio replayed into a replacement engine after a drop.
+REPLAY_AUDIO_SEC = 2.0
+
+
+# --- Startup settings ----------------------------------------------------------
+
+WORKER_REQUIRED_ENV = (
+    "LIVEKIT_URL",
+    "LIVEKIT_API_KEY",
+    "LIVEKIT_API_SECRET",
+    "INTERNAL_API_SECRET",
+    "APP_URL",
+)
+
+
+@dataclass(frozen=True)
+class WorkerSettings:
+    app_url: str
+    internal_api_secret: str
+    engine_factory: EngineFactory
+
+
+def load_worker_settings(env: Mapping[str, str] | None = None) -> WorkerSettings:
+    """Check every required variable at startup; raise one error naming all
+    missing ones, including those the selected engine needs."""
+    env = os.environ if env is None else env
+    missing = [name for name in WORKER_REQUIRED_ENV if not env.get(name, "").strip()]
+    factory: EngineFactory | None = None
+    try:
+        factory = load_engine_factory(env)
+    except MissingSettingsError as exc:
+        missing += exc.missing
+    if missing:
+        raise MissingSettingsError(missing)
+    assert factory is not None
+    return WorkerSettings(
+        app_url=env["APP_URL"].strip(),
+        internal_api_secret=env["INTERNAL_API_SECRET"].strip(),
+        engine_factory=factory,
+    )

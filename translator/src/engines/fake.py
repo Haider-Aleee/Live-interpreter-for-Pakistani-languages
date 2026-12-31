@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 
-from engines.base import INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE, EngineEvent
+from engines.base import (
+    INPUT_SAMPLE_RATE,
+    OUTPUT_SAMPLE_RATE,
+    EngineEvent,
+    EngineFactory,
+)
 from pcm import chunk_size, is_voiced, tone
 
 
@@ -43,6 +48,11 @@ class FakeEngine:
         self._chunks = 0
         self._voiced_bytes = 0
         self._tasks: set[asyncio.Task] = set()
+        self.closed = False
+
+    @property
+    def chunks_received(self) -> int:
+        return self._chunks
 
     async def start(self, target: str, instruction: str) -> None:
         self.target = target
@@ -98,9 +108,16 @@ class FakeEngine:
             yield ev
 
     async def close(self) -> None:
+        self.closed = True
         for task in list(self._tasks):
             task.cancel()
         for task in list(self._tasks):
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._end()
+
+
+def factory_from_env(env: Mapping[str, str]) -> EngineFactory:
+    """The fake engine needs no settings. FAKE_ENGINE_DELAY_S tunes its delay."""
+    delay = float(env.get("FAKE_ENGINE_DELAY_S", "") or 0.3)
+    return EngineFactory(label="fake", build=lambda _echo: FakeEngine(delay_s=delay))

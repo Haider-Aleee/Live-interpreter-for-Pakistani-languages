@@ -16,7 +16,8 @@ import pytest
 # Make `src/` importable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from config import NATIVE_LANG, PARTICIPANT_LANG_ATTR
+from config import PARTICIPANT_LANG_ATTR
+from engines import load_engine_factory
 from router import TranslationRouter
 
 
@@ -47,7 +48,9 @@ _AUDIO_KIND = rtc.TrackKind.KIND_AUDIO
 
 def _router_with(participants):
     room = _fake_room(participants)
-    router = TranslationRouter(room=room, gemini_api_key="test-key")
+    router = TranslationRouter(
+        room=room, factory=load_engine_factory({"ENGINE": "fake"}), instruction=""
+    )
     # Skip room.on() wiring; emulate the "tracks already subscribed" backfill.
     for p in participants:
         for pub in p.track_publications.values():
@@ -62,48 +65,51 @@ def test_no_listeners_means_no_sessions():
     assert router._compute_desired_sessions() == set()
 
 
-def test_native_only_listener_no_sessions():
-    """A listener with lang='none' implies they want native passthrough."""
-    p1 = _fake_participant("alice", NATIVE_LANG)
-    router = _router_with([p1])
+def test_unsupported_or_missing_language_is_ignored():
+    """Only ur, pa and en are translated; anyone else is neither speaker nor listener."""
+    p1 = _fake_participant("p1", "fr")
+    p2 = _fake_participant("p2", None)
+    p3 = _fake_participant("p3", "ur")
+    router = _router_with([p1, p2, p3])
     assert router._compute_desired_sessions() == set()
 
 
 def test_same_language_pair_no_sessions():
-    """Two German speakers, no other languages → no translation needed."""
-    p1 = _fake_participant("p1", "de")
-    p2 = _fake_participant("p2", "de")
+    """Two Urdu speakers, no other languages: no translation needed."""
+    p1 = _fake_participant("p1", "ur")
+    p2 = _fake_participant("p2", "ur")
     router = _router_with([p1, p2])
     assert router._compute_desired_sessions() == set()
 
 
 def test_two_different_languages_creates_pair():
-    """English speaker + Spanish speaker → 2 sessions (one each direction)."""
+    """English speaker + Urdu speaker: 2 sessions (one each direction)."""
     p1 = _fake_participant("p1", "en")
-    p2 = _fake_participant("p2", "es")
+    p2 = _fake_participant("p2", "ur")
     router = _router_with([p1, p2])
     assert router._compute_desired_sessions() == {
-        ("p1", "es"),
+        ("p1", "ur"),
         ("p2", "en"),
     }
 
 
-def test_grill_example_four_participants():
-    """P1=en, P2=es, P3=de, P4=de. P3↔P4 stays native (same lang)."""
+def test_four_participants_share_sessions_per_target_language():
+    """P1=en, P2=pa, P3=ur, P4=ur. P3 and P4 hear each other directly, and
+    share one session per (speaker, target) pair."""
     p1 = _fake_participant("p1", "en")
-    p2 = _fake_participant("p2", "es")
-    p3 = _fake_participant("p3", "de")
-    p4 = _fake_participant("p4", "de")
+    p2 = _fake_participant("p2", "pa")
+    p3 = _fake_participant("p3", "ur")
+    p4 = _fake_participant("p4", "ur")
     router = _router_with([p1, p2, p3, p4])
     expected = {
-        ("p1", "es"),
-        ("p1", "de"),
+        ("p1", "pa"),
+        ("p1", "ur"),
         ("p2", "en"),
-        ("p2", "de"),
+        ("p2", "ur"),
         ("p3", "en"),
-        ("p3", "es"),
+        ("p3", "pa"),
         ("p4", "en"),
-        ("p4", "es"),
+        ("p4", "pa"),
     }
     assert router._compute_desired_sessions() == expected
 
@@ -112,7 +118,7 @@ def test_muted_speaker_does_not_produce_outgoing_sessions():
     """A speaker with muted mic isn't translated FROM, but their language still
     counts as listener demand."""
     p1 = _fake_participant("p1", "en", mic_muted=True)
-    p2 = _fake_participant("p2", "es")
+    p2 = _fake_participant("p2", "ur")
     router = _router_with([p1, p2])
     # p1 muted -> no ("p1", *) session. p2 unmuted -> ("p2", "en") to serve p1.
     assert router._compute_desired_sessions() == {("p2", "en")}
@@ -121,31 +127,17 @@ def test_muted_speaker_does_not_produce_outgoing_sessions():
 def test_all_speakers_muted_no_sessions():
     """Demand exists but nobody is speaking -> nothing to translate."""
     p1 = _fake_participant("p1", "en", mic_muted=True)
-    p2 = _fake_participant("p2", "es", mic_muted=True)
+    p2 = _fake_participant("p2", "ur", mic_muted=True)
     router = _router_with([p1, p2])
     assert router._compute_desired_sessions() == set()
-
-
-def test_listener_with_native_does_not_block_others():
-    """A listener with lang='none' shouldn't add to target_langs, but their
-    presence shouldn't suppress sessions either."""
-    p1 = _fake_participant("p1", "en")
-    p2 = _fake_participant("p2", "es")
-    p3 = _fake_participant("p3", NATIVE_LANG)
-    router = _router_with([p1, p2, p3])
-    # p3 wants native; the en<->es pair still needs translation.
-    assert router._compute_desired_sessions() == {
-        ("p1", "es"),
-        ("p2", "en"),
-    }
 
 
 @pytest.mark.parametrize(
     "speaker_lang,listener_lang,expected_session",
     [
-        ("en", "es", True),
-        ("de", "de", False),
-        ("fr", NATIVE_LANG, False),
+        ("en", "ur", True),
+        ("ur", "pa", True),
+        ("ur", "ur", False),
     ],
 )
 def test_single_pair(speaker_lang, listener_lang, expected_session):
@@ -157,3 +149,13 @@ def test_single_pair(speaker_lang, listener_lang, expected_session):
         assert ("speaker", listener_lang) in sessions
     else:
         assert sessions == set()
+
+
+def test_session_without_listeners_closes_at_once_but_muted_speaker_waits():
+    speaker = _fake_participant("p1", "ur")
+    listener = _fake_participant("p2", "en", mic_muted=True)
+    router = _router_with([speaker, listener])
+    # p2 still listens in English: a muted p1 would get the grace period.
+    assert router._teardown_is_immediate(("p1", "en")) is False
+    # Nobody listens in Punjabi: close at once.
+    assert router._teardown_is_immediate(("p1", "pa")) is True

@@ -5,7 +5,7 @@ import base64
 import pytest
 from google.genai import types
 
-from engines import EngineSettings, MissingSettingsError, create_engine
+from engines import MissingSettingsError, load_engine_factory
 from engines.fake import FakeEngine
 from engines.gemini_live import GeminiLiveEngine, map_message
 
@@ -84,42 +84,72 @@ def test_map_message_ignores_setup_and_empty_messages():
     assert map_message(types.LiveServerMessage()) == []
 
 
-def test_settings_name_every_missing_variable():
+def test_factory_names_every_missing_variable():
     with pytest.raises(MissingSettingsError) as err:
-        EngineSettings.from_env({"ENGINE": "gemini"})
+        load_engine_factory({"ENGINE": "gemini"})
     assert err.value.missing == ["GEMINI_API_KEY", "GEMINI_VOICE"]
 
 
-def test_settings_defaults():
-    s = EngineSettings.from_env(
+def test_factory_defaults_and_label():
+    factory = load_engine_factory(
         {"ENGINE": "gemini", "GEMINI_API_KEY": "k", "GEMINI_VOICE": "Kore"}
     )
-    assert s.model == "gemini-4-live-translate"
-    assert s.echo_target_language is True
+    assert factory.label == "gemini:gemini-4-live-translate"
+    engine = factory()
+    assert isinstance(engine, GeminiLiveEngine)
+    cfg = engine.build_config("en", "")
+    assert cfg.translation_config.echo_target_language is True
 
 
 @pytest.mark.parametrize(
-    "raw,expected", [("false", False), ("0", False), ("TRUE", True)]
+    "raw,expected", [("false", False), ("0", False), ("TRUE", True), ("", True)]
 )
 def test_echo_setting_parsing(raw, expected):
-    s = EngineSettings.from_env({"ENGINE": "fake", "ECHO_TARGET_LANGUAGE": raw})
-    assert s.echo_target_language is expected
+    factory = load_engine_factory(
+        {
+            "ENGINE": "gemini",
+            "GEMINI_API_KEY": "k",
+            "GEMINI_VOICE": "Kore",
+            "ECHO_TARGET_LANGUAGE": raw,
+        }
+    )
+    cfg = factory().build_config("en", "")
+    assert cfg.translation_config.echo_target_language is expected
+
+
+def test_echo_can_be_overridden_per_engine():
+    factory = load_engine_factory(
+        {"ENGINE": "gemini", "GEMINI_API_KEY": "k", "GEMINI_VOICE": "Kore"}
+    )
+    cfg = factory(echo_target_language=False).build_config("en", "")
+    assert cfg.translation_config.echo_target_language is False
 
 
 def test_unknown_engine_is_rejected():
     with pytest.raises(ValueError, match="ENGINE"):
-        EngineSettings.from_env({"ENGINE": "other"})
+        load_engine_factory({"ENGINE": "other"})
 
 
-def test_create_engine():
-    assert isinstance(
-        create_engine(EngineSettings.from_env({"ENGINE": "fake"})), FakeEngine
+def test_fake_factory_needs_no_settings():
+    factory = load_engine_factory({"ENGINE": "fake"})
+    assert factory.label == "fake"
+    assert isinstance(factory(), FakeEngine)
+
+
+def test_finished_transcription_ends_the_segment():
+    msg = types.LiveServerMessage(
+        server_content=types.LiveServerContent(
+            output_transcription=types.Transcription(text="Done.", finished=True),
+        )
     )
-    s = EngineSettings.from_env(
-        {"ENGINE": "gemini", "GEMINI_API_KEY": "k", "GEMINI_VOICE": "Kore"}
-    )
-    engine = create_engine(s, echo_target_language=False)
-    assert isinstance(engine, GeminiLiveEngine)
-    assert (
-        engine.build_config("en", "").translation_config.echo_target_language is False
-    )
+    assert [e.kind for e in map_message(msg)] == ["target_text", "segment_end"]
+
+
+def test_every_registered_engine_module_provides_a_factory():
+    import importlib
+
+    from engines import REGISTRY
+
+    for module_name in REGISTRY.values():
+        module = importlib.import_module(module_name)
+        assert callable(module.factory_from_env)

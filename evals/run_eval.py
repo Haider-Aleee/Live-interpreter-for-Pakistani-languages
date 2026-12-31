@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import csv
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -479,17 +480,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     from dotenv import load_dotenv
 
     load_dotenv(_ROOT / "translator" / ".env.local")
-    from engines import EngineSettings, MissingSettingsError, create_engine
+    from engines import MissingSettingsError, load_engine_factory
 
     try:
-        settings = EngineSettings.from_env()
+        factory = load_engine_factory()
     except MissingSettingsError as exc:
         print(f"error: {exc} (set them in translator/.env.local)", file=sys.stderr)
         return 2
+    engine_name = factory.label.split(":")[0]
 
     echo_settings = {"both": [True, False], "on": [True], "off": [False]}[args.echo]
     rows = load_manifest(args.manifest)[: args.limit]
-    if settings.engine == "gemini":
+    if engine_name != "fake":
         clips_dir = args.clips_dir or args.manifest.parent
         seconds = sum(
             len(decode_audio(clips_dir / r.file)) / 2 / INPUT_SAMPLE_RATE + args.tail
@@ -497,8 +499,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) * len(echo_settings)
         cost = seconds / 60 * GEMINI_USD_PER_MINUTE
         print(
-            f"About {seconds / 60:.1f} minutes of Gemini streaming, roughly "
-            f"${cost:.2f} at paid-tier list price."
+            f"About {seconds / 60:.1f} minutes of streaming to {factory.label}; "
+            f"roughly ${cost:.2f} at Gemini paid-tier list price."
         )
         if not args.yes and input("Continue? [y/N] ").strip().lower() != "y":
             return 1
@@ -508,12 +510,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             manifest=args.manifest,
             out_dir=args.out,
             echo_settings=echo_settings,
-            engine_factory=lambda echo: create_engine(
-                settings, echo_target_language=echo
-            ),
-            engine_name=settings.engine,
-            model=settings.model if settings.engine == "gemini" else "",
-            voice=settings.voice if settings.engine == "gemini" else "",
+            engine_factory=lambda echo: factory(echo_target_language=echo),
+            engine_name=engine_name,
+            model=factory.label,
+            voice=os.environ.get("GEMINI_VOICE", "") if engine_name == "gemini" else "",
             clips_dir=args.clips_dir,
             glossary=args.glossary,
             speed=args.speed,

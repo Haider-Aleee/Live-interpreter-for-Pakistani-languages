@@ -19,16 +19,23 @@ import asyncio
 import base64
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 
 from google import genai
 from google.genai import errors, types
 
-from engines.base import INPUT_SAMPLE_RATE, EngineEvent
+from engines.base import (
+    INPUT_SAMPLE_RATE,
+    EngineEvent,
+    EngineFactory,
+    parse_bool,
+    require,
+)
 
 logger = logging.getLogger("translator.engine.gemini")
 
 INPUT_MIME = f"audio/pcm;rate={INPUT_SAMPLE_RATE}"
+DEFAULT_MODEL = "gemini-4-live-translate"
 
 # WebSocket close codes that mean "our request is wrong": retrying won't help.
 _FATAL_CLOSE_CODES = {1007, 400, 401, 403, 404}
@@ -179,6 +186,25 @@ def map_message(msg: types.LiveServerMessage) -> list[EngineEvent]:
                     events.append(EngineEvent("audio", audio=pcm))
     if sc.output_transcription and sc.output_transcription.text:
         events.append(EngineEvent("target_text", text=sc.output_transcription.text))
-    if sc.turn_complete:
+    finished = bool(sc.output_transcription and sc.output_transcription.finished)
+    if sc.turn_complete or finished:
         events.append(EngineEvent("segment_end"))
     return events
+
+
+def factory_from_env(env: Mapping[str, str]) -> EngineFactory:
+    """Settings: GEMINI_API_KEY and GEMINI_VOICE (required), GEMINI_MODEL,
+    ECHO_TARGET_LANGUAGE (default true)."""
+    values = require(env, "GEMINI_API_KEY", "GEMINI_VOICE")
+    model = env.get("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
+    default_echo = parse_bool(env.get("ECHO_TARGET_LANGUAGE"), True)
+
+    def build(echo: bool | None) -> GeminiLiveEngine:
+        return GeminiLiveEngine(
+            api_key=values["GEMINI_API_KEY"],
+            model=model,
+            voice=values["GEMINI_VOICE"],
+            echo_target_language=default_echo if echo is None else echo,
+        )
+
+    return EngineFactory(label=f"gemini:{model}", build=build)

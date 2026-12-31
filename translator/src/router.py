@@ -1,4 +1,6 @@
-"""Reconciles the set of active GeminiSession instances to room demand."""
+"""Reconciles the set of active translation sessions to room demand.
+
+Engine-agnostic: sessions are built from the configured EngineFactory."""
 
 from __future__ import annotations
 
@@ -8,12 +10,13 @@ import logging
 from livekit import rtc
 
 from config import (
-    NATIVE_LANG,
+    LANGUAGES,
     PARTICIPANT_LANG_ATTR,
     RECONCILE_DEBOUNCE_SEC,
     SESSION_GRACE_SEC,
 )
-from session import GeminiSession
+from engines.base import EngineFactory
+from session import LiveKitTranslationSession
 
 logger = logging.getLogger("translator.router")
 
@@ -24,23 +27,27 @@ SessionKey = tuple[str, str]
 class TranslationRouter:
     """Owns the room's translation-session lifecycle.
 
-    Demand model (from grill Q16):
+    Demand model:
       A session (S, T) exists iff there is at least one listener with lang == T
-      AND speaker S has an enabled mic track AND S.lang != T.
+      AND speaker S has an enabled mic track AND S.lang != T. Listeners who
+      share a language share the session. Only ur, pa and en count.
 
-    Mute or last-listener-leaves triggers a SESSION_GRACE_SEC teardown so brief
-    coughs/toggles don't thrash Gemini connections.
+    A speaker muting triggers a SESSION_GRACE_SEC teardown so brief mutes don't
+    churn engine sessions. A session nobody listens to closes at once.
     """
 
-    def __init__(self, room: rtc.Room, gemini_api_key: str) -> None:
+    def __init__(
+        self, room: rtc.Room, factory: EngineFactory, instruction: str
+    ) -> None:
         self._room = room
-        self._gemini_api_key = gemini_api_key
+        self._factory = factory
+        self._instruction = instruction
 
         # Per-speaker mic track that is currently subscribed and unmuted.
         self._speaker_tracks: dict[str, rtc.RemoteAudioTrack] = {}
 
         # Active sessions keyed by (speaker_identity, target_lang).
-        self._sessions: dict[SessionKey, GeminiSession] = {}
+        self._sessions: dict[SessionKey, LiveKitTranslationSession] = {}
 
         # Pending teardown timers keyed the same way.
         self._grace_tasks: dict[SessionKey, asyncio.Task] = {}
@@ -148,8 +155,16 @@ class TranslationRouter:
                 task = self._grace_tasks.pop(key)
                 task.cancel()
 
-            # Schedule grace teardown for sessions no longer desired.
+            # Close at once when nobody needs the target language any more;
+            # otherwise (speaker muted) wait out the grace period.
             for key in existing - desired:
+                if self._teardown_is_immediate(key):
+                    pending = self._grace_tasks.pop(key, None)
+                    if pending:
+                        pending.cancel()
+                    session = self._sessions.pop(key)
+                    self._detach(session.aclose())
+                    continue
                 if key not in self._grace_tasks:
                     self._grace_tasks[key] = asyncio.create_task(
                         self._grace_teardown(key)
@@ -165,24 +180,34 @@ class TranslationRouter:
                 track = self._speaker_tracks.get(speaker_identity)
                 if track is None:
                     continue
-                session = GeminiSession(
+                session = LiveKitTranslationSession(
                     room=self._room,
                     speaker_identity=speaker_identity,
                     speaker_track=track,
                     target_lang=target_lang,
-                    gemini_api_key=self._gemini_api_key,
+                    factory=self._factory,
+                    instruction=self._instruction,
                 )
                 self._sessions[key] = session
                 try:
                     await session.start()
                 except Exception as exc:
-                    logger.exception(
+                    logger.error(
                         "failed to start session %s -> %s: %s",
                         speaker_identity,
                         target_lang,
-                        exc,
+                        type(exc).__name__,
                     )
                     self._sessions.pop(key, None)
+
+    def _teardown_is_immediate(self, key: SessionKey) -> bool:
+        """True when no listener uses the session's target language."""
+        return key[1] not in self._listener_target_langs()
+
+    def _detach(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self._detached_tasks.add(task)
+        task.add_done_callback(self._detached_tasks.discard)
 
     def _compute_desired_sessions(self) -> set[SessionKey]:
         target_langs = self._listener_target_langs()
@@ -200,11 +225,11 @@ class TranslationRouter:
         return desired
 
     def _listener_target_langs(self) -> set[str]:
-        """Languages any human listener wants (excluding the native sentinel)."""
+        """Languages that at least one listener uses."""
         langs: set[str] = set()
         for p in self._room.remote_participants.values():
             lang = (p.attributes or {}).get(PARTICIPANT_LANG_ATTR)
-            if lang and lang != NATIVE_LANG:
+            if lang in LANGUAGES:
                 langs.add(lang)
         return langs
 
@@ -213,8 +238,8 @@ class TranslationRouter:
         out: list[tuple[str, str]] = []
         for p in self._room.remote_participants.values():
             lang = (p.attributes or {}).get(PARTICIPANT_LANG_ATTR)
-            if not lang or lang == NATIVE_LANG:
-                # Without a declared language, we can't safely translate.
+            if lang not in LANGUAGES:
+                # Without a supported language, we can't safely translate.
                 continue
             if p.identity not in self._speaker_tracks:
                 continue
@@ -253,6 +278,4 @@ class TranslationRouter:
                 pending = self._grace_tasks.pop(key, None)
                 if pending:
                     pending.cancel()
-                task = asyncio.create_task(session.aclose())
-                self._detached_tasks.add(task)
-                task.add_done_callback(self._detached_tasks.discard)
+                self._detach(session.aclose())

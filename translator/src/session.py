@@ -1,52 +1,260 @@
-"""One bidirectional Gemini Live session bridging a speaker to a target language.
+"""One translation session: one speaker's microphone into one target language.
 
-We talk to Gemini Live via a raw WebSocket against the v1beta BidiGenerateContent
-endpoint rather than via google-genai's `client.aio.live.connect()`. The v1beta
-API expects `translationConfig` nested under `generationConfig` (renamed from the
-EAP-era `streamingTranslationConfig` at the public launch). Bypassing the SDK lets
-us control the exact JSON shape; python-genai >= 2.8.0 now exposes a matching
-`TranslationConfig` if we later choose to adopt the SDK.
+`TranslationPipe` holds the logic and knows nothing about LiveKit: it reads
+100 ms PCM chunks, drives a `TranslationEngine` from the configured factory,
+splits text into caption segments, and reconnects when the engine drops.
+
+`LiveKitTranslationSession` is the thin LiveKit wrapper: it feeds the speaker's
+track into the pipe, publishes translated audio on `tx:<speaker>:<target>`, and
+sends captions on the `lk.translation` text stream.
+
+Nothing here names a model: swapping models never touches this file.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
-import json
 import logging
 import random
+import time
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from typing import Literal
 
-import websockets
 from livekit import rtc
 
-from audio import iter_pcm_for_gemini, make_audio_source, push_pcm_to_source
+from audio import iter_pcm_chunks, make_audio_source, push_pcm_to_source
 from config import (
-    GEMINI_INPUT_SAMPLE_RATE,
-    GEMINI_MAX_FAILURES_BEFORE_LONG_BACKOFF,
-    GEMINI_MODEL,
-    GEMINI_RECONNECT_BACKOFF_SEC,
+    CAPTION_TOPIC,
+    RECONNECT_BACKOFF_SEC,
+    REPLAY_AUDIO_SEC,
+    agent_status_attr,
+    translation_track_name,
 )
+from engines.base import INPUT_CHUNK_MS, EngineFactory, TranslationEngine
+from segments import CaptionUpdate, Segmenter
 
 logger = logging.getLogger("translator.session")
 
+Status = Literal["active", "reconnecting", "paused", "unavailable"]
+# After this many failed reconnects in a row, listeners see "Translation paused".
+PAUSE_AFTER_FAILURES = 3
 
-GEMINI_WS_URL = (
-    "wss://generativelanguage.googleapis.com/ws/"
-    "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-)
+Outcome = Literal["closed", "retry", "fatal"]
 
 
-class GeminiSession:
-    """Bridges a single speaker's mic into a single target-language translation track.
+class TranslationPipe:
+    def __init__(
+        self,
+        *,
+        factory: EngineFactory,
+        target: str,
+        instruction: str,
+        audio_in: AsyncIterator[bytes],
+        on_audio: Callable[[bytes], Awaitable[None]],
+        on_caption: Callable[[CaptionUpdate], Awaitable[None]],
+        on_status: Callable[[Status], Awaitable[None]] | None = None,
+        backoff_s: Sequence[float] = RECONNECT_BACKOFF_SEC,
+        replay_s: float = REPLAY_AUDIO_SEC,
+        drain_s: float = 3.0,
+    ) -> None:
+        self._factory = factory
+        self._target = target
+        self._instruction = instruction
+        self._audio_in = audio_in
+        self._on_audio = on_audio
+        self._on_caption = on_caption
+        self._on_status = on_status
+        self._backoff_s = list(backoff_s) or [0.0]
+        self._drain_s = drain_s
 
-    Lifecycle:
-      - `start()` publishes the translator track and starts the WS-pump loop.
-      - `aclose()` tears everything down. Idempotent.
-      - On WebSocket errors, reconnects with exponential backoff. After
-        `GEMINI_MAX_FAILURES_BEFORE_LONG_BACKOFF` consecutive failures it logs
-        at ERROR level and keeps retrying with the longest backoff.
-    """
+        self._recent: deque[bytes] = deque(
+            maxlen=max(1, int(replay_s * 1000 / INPUT_CHUNK_MS))
+        )
+        self._segmenter = Segmenter()
+        self._engine: TranslationEngine | None = None
+        self._engine_failed = False
+        self._push_lock = asyncio.Lock()
+        self._closed = asyncio.Event()
+        self._input_done = asyncio.Event()
+        self._failures = 0
+        self._status: Status | None = None
+
+    # --- public ---------------------------------------------------------
+
+    async def run(self) -> None:
+        reader = asyncio.create_task(self._read_audio(), name="pipe-reader")
+        ticker = asyncio.create_task(self._tick(), name="pipe-ticker")
+        try:
+            while not self._closed.is_set():
+                outcome = await self._run_engine_once()
+                await self._emit_captions(self._segmenter.flush())
+                if outcome == "closed" or self._input_done.is_set():
+                    break
+                if outcome == "fatal":
+                    await self._set_status("unavailable")
+                    break
+                self._failures += 1
+                await self._set_status(
+                    "paused"
+                    if self._failures >= PAUSE_AFTER_FAILURES
+                    else "reconnecting"
+                )
+                delay = self._backoff_s[
+                    min(self._failures - 1, len(self._backoff_s) - 1)
+                ]
+                delay += random.uniform(0, delay * 0.2)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._closed.wait(), timeout=delay)
+        finally:
+            self._closed.set()
+            for task in (reader, ticker):
+                task.cancel()
+            for task in (reader, ticker):
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            await self._close_engine()
+
+    async def close(self) -> None:
+        self._closed.set()
+        await self._close_engine()
+
+    # --- engine lifecycle -------------------------------------------------
+
+    async def _run_engine_once(self) -> Outcome:
+        engine = self._factory()
+        self._engine_failed = False
+        try:
+            await engine.start(self._target, self._instruction)
+        except Exception as exc:
+            logger.warning("engine start failed: %s", type(exc).__name__)
+            await _safe_close(engine)
+            return "retry"
+
+        # Replay recent audio first: a repeated word is better than a lost one.
+        async with self._push_lock:
+            try:
+                for chunk in list(self._recent):
+                    await engine.push_audio(chunk)
+                if self._recent:
+                    await self._push_ok()
+            except Exception as exc:
+                logger.warning("engine replay failed: %s", type(exc).__name__)
+                await _safe_close(engine)
+                return "retry"
+            self._engine = engine
+
+        watcher = asyncio.create_task(self._close_when_done(engine))
+        outcome: Outcome = "closed"
+        try:
+            async for ev in engine.events():
+                if ev.kind == "audio" and ev.audio:
+                    await self._on_audio(ev.audio)
+                elif ev.kind in ("source_text", "target_text") and ev.text:
+                    kind = "source" if ev.kind == "source_text" else "target"
+                    await self._emit_captions(
+                        self._segmenter.text(kind, ev.text, time.monotonic())
+                    )
+                elif ev.kind == "segment_end":
+                    await self._emit_captions(self._segmenter.end(time.monotonic()))
+                elif ev.kind == "error":
+                    logger.warning("engine error (retryable=%s)", ev.retryable)
+                    outcome = "retry" if ev.retryable else "fatal"
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+            if self._engine is engine:
+                self._engine = None
+            await _safe_close(engine)
+        if outcome == "closed" and self._engine_failed and not self._closed.is_set():
+            return "retry"
+        return outcome
+
+    async def _close_when_done(self, engine: TranslationEngine) -> None:
+        """Close the engine when the pipe closes, or `drain_s` after input ends
+        (so the last words still get translated)."""
+        closed = asyncio.create_task(self._closed.wait())
+        done = asyncio.create_task(self._input_done.wait())
+        try:
+            finished, _ = await asyncio.wait(
+                {closed, done}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if done in finished and not self._closed.is_set():
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._closed.wait(), timeout=self._drain_s)
+            await _safe_close(engine)
+        finally:
+            closed.cancel()
+            done.cancel()
+
+    async def _close_engine(self) -> None:
+        engine, self._engine = self._engine, None
+        if engine is not None:
+            await _safe_close(engine)
+
+    # --- audio in -----------------------------------------------------------
+
+    async def _read_audio(self) -> None:
+        try:
+            async for chunk in self._audio_in:
+                if self._closed.is_set():
+                    break
+                async with self._push_lock:
+                    self._recent.append(chunk)
+                    engine = self._engine
+                    if engine is None:
+                        continue
+                    try:
+                        await engine.push_audio(chunk)
+                    except Exception as exc:
+                        logger.warning("engine push failed: %s", type(exc).__name__)
+                        self._engine = None
+                        self._engine_failed = True
+                        await _safe_close(engine)
+                        continue
+                await self._push_ok()
+        finally:
+            self._input_done.set()
+
+    async def _push_ok(self) -> None:
+        if self._status != "active":
+            self._failures = 0
+            await self._set_status("active")
+
+    # --- captions and status -----------------------------------------------
+
+    async def _tick(self) -> None:
+        while True:
+            await asyncio.sleep(0.1)
+            await self._emit_captions(self._segmenter.tick(time.monotonic()))
+
+    async def _emit_captions(self, updates: list[CaptionUpdate]) -> None:
+        for update in updates:
+            try:
+                await self._on_caption(update)
+            except Exception as exc:
+                logger.debug("caption publish failed: %s", type(exc).__name__)
+
+    async def _set_status(self, status: Status) -> None:
+        if status == self._status:
+            return
+        self._status = status
+        if self._on_status is not None:
+            try:
+                await self._on_status(status)
+            except Exception as exc:
+                logger.debug("status publish failed: %s", type(exc).__name__)
+
+
+async def _safe_close(engine: TranslationEngine) -> None:
+    with contextlib.suppress(Exception):
+        await engine.close()
+
+
+class LiveKitTranslationSession:
+    """Connects a TranslationPipe to a LiveKit room."""
 
     def __init__(
         self,
@@ -55,297 +263,68 @@ class GeminiSession:
         speaker_identity: str,
         speaker_track: rtc.RemoteAudioTrack,
         target_lang: str,
-        gemini_api_key: str,
+        factory: EngineFactory,
+        instruction: str,
     ) -> None:
         self._room = room
-        self._speaker_identity = speaker_identity
-        self._speaker_track = speaker_track
-        self._target_lang = target_lang
-        self._gemini_api_key = gemini_api_key
-
-        self._audio_source = make_audio_source()
-        self._local_track: rtc.LocalAudioTrack | None = None
+        self._speaker = speaker_identity
+        self._target = target_lang
+        self._source = make_audio_source()
         self._track_sid: str | None = None
-        self._consecutive_failures = 0
-        self._tasks: list[asyncio.Task] = []
-        self._closed = asyncio.Event()
-
-    # --- Public API ---------------------------------------------------------
+        self._task: asyncio.Task | None = None
+        self._pipe = TranslationPipe(
+            factory=factory,
+            target=target_lang,
+            instruction=instruction,
+            audio_in=iter_pcm_chunks(speaker_track),
+            on_audio=lambda pcm: push_pcm_to_source(self._source, pcm),
+            on_caption=self._publish_caption,
+            on_status=self._publish_status,
+        )
 
     async def start(self) -> None:
-        """Publish the translator track and start the connect-and-pump loop."""
-        track_name = f"tx:{self._speaker_identity}:{self._target_lang}"
-        self._local_track = rtc.LocalAudioTrack.create_audio_track(
-            track_name, self._audio_source
-        )
-        publish_opts = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
-
+        name = translation_track_name(self._speaker, self._target)
+        track = rtc.LocalAudioTrack.create_audio_track(name, self._source)
         pub = await self._room.local_participant.publish_track(
-            self._local_track, publish_opts
+            track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
         )
         self._track_sid = pub.sid
-
-        # Track-level attributes aren't yet exposed in this version of the
-        # livekit Python/JS SDKs, so routing is keyed off the track NAME
-        # ("tx:<speaker>:<lang>") which the frontend parses. See
-        # src/app/session/[id]/room/useTranslationRouting.ts.
-
-        logger.info(
-            "started translator track sid=%s name=%s for %s -> %s",
-            self._track_sid,
-            track_name,
-            self._speaker_identity,
-            self._target_lang,
-        )
-
-        self._tasks.append(
-            asyncio.create_task(self._run(), name=f"session/{track_name}")
-        )
+        logger.info("started %s", name)
+        self._task = asyncio.create_task(self._pipe.run(), name=f"session/{name}")
 
     async def aclose(self) -> None:
-        if self._closed.is_set():
-            return
-        self._closed.set()
-
-        for task in self._tasks:
-            task.cancel()
-        for task in self._tasks:
-            try:  # noqa: SIM105
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-        self._tasks.clear()
-
-        # Unpublish and free the audio source.
+        await self._pipe.close()
+        if self._task is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._task
         if self._track_sid:
-            try:
+            with contextlib.suppress(Exception):
                 await self._room.local_participant.unpublish_track(self._track_sid)
-            except Exception as exc:
-                logger.debug("unpublish failed for %s: %s", self._track_sid, exc)
-
         with contextlib.suppress(Exception):
-            await self._audio_source.aclose()
-
-        logger.info(
-            "closed translator session for %s -> %s",
-            self._speaker_identity,
-            self._target_lang,
-        )
-
-    # --- Internal pumps -----------------------------------------------------
-
-    async def _run(self) -> None:
-        """Outer loop: connect, pump, reconnect on failure."""
-        while not self._closed.is_set():
-            try:
-                await self._connect_and_pump()
-                # If _connect_and_pump returns cleanly, the speaker track ended.
-                # Don't reconnect; rely on the router to clean us up.
-                return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self._consecutive_failures += 1
-                idx = min(
-                    self._consecutive_failures - 1,
-                    len(GEMINI_RECONNECT_BACKOFF_SEC) - 1,
-                )
-                delay = GEMINI_RECONNECT_BACKOFF_SEC[idx]
-                delay += random.uniform(0, delay * 0.2)  # jitter
-                if (
-                    self._consecutive_failures
-                    >= GEMINI_MAX_FAILURES_BEFORE_LONG_BACKOFF
-                ):
-                    logger.error(
-                        "Gemini session %s -> %s failed %d times; will keep retrying with long backoff",
-                        self._speaker_identity,
-                        self._target_lang,
-                        self._consecutive_failures,
-                    )
-                logger.warning(
-                    "Gemini session error (%s -> %s) attempt #%d: %s; backing off %.2fs",
-                    self._speaker_identity,
-                    self._target_lang,
-                    self._consecutive_failures,
-                    exc,
-                    delay,
-                )
-                try:
-                    await asyncio.wait_for(self._closed.wait(), timeout=delay)
-                    return  # closed during backoff
-                except TimeoutError:
-                    pass
-
-    async def _connect_and_pump(self) -> None:
-        """One Gemini WebSocket connect + bidirectional pump."""
-        url = f"{GEMINI_WS_URL}?key={self._gemini_api_key}"
-        # Max payload size: enough to cover ~1s of 48 kHz 16-bit PCM in base64.
-        async with websockets.connect(
-            url, max_size=2**22, ping_interval=20, ping_timeout=20
-        ) as ws:
-            await ws.send(json.dumps(self._build_setup_payload()))
-            logger.info(
-                "Gemini WS connected: %s -> %s, awaiting setupComplete",
-                self._speaker_identity,
-                self._target_lang,
+            await self._source.aclose()
+        with contextlib.suppress(Exception):
+            await self._room.local_participant.set_attributes(
+                {agent_status_attr(self._speaker, self._target): ""}
             )
+        logger.info("closed %s", translation_track_name(self._speaker, self._target))
 
-            setup_complete = asyncio.Event()
-            send_task = asyncio.create_task(
-                self._pump_input(ws, setup_complete), name="gemini-input"
-            )
-            recv_task = asyncio.create_task(
-                self._pump_output(ws, setup_complete), name="gemini-output"
-            )
-
-            done, pending = await asyncio.wait(
-                {send_task, recv_task},
-                return_when=asyncio.FIRST_EXCEPTION,
-            )
-            for task in pending:
-                task.cancel()
-            for task in done:
-                exc = task.exception()
-                if exc is not None:
-                    raise exc
-
-    def _build_setup_payload(self) -> dict:
-        """The first WS message — must match the v1beta BidiGenerateContent setup
-        schema. Field names use the exact camelCase the API expects (verified
-        against the previous Node implementation that worked in production)."""
-        return {
-            "setup": {
-                "model": f"models/{GEMINI_MODEL}",
-                "outputAudioTranscription": {},
-                "generationConfig": {
-                    "responseModalities": ["AUDIO"],
-                    "translationConfig": {
-                        "targetLanguageCode": self._target_lang,
-                        "echoTargetLanguage": False,
-                    },
-                },
-                "realtimeInputConfig": {
-                    "automaticActivityDetection": {"disabled": False},
-                },
-            }
+    async def _publish_caption(self, update: CaptionUpdate) -> None:
+        text = "" if update.kind == "end" else update.text
+        attributes = {
+            "target_lang": self._target,
+            "source_identity": self._speaker,
+            "segment_id": update.segment_id,
+            "kind": update.kind,
+            "final": "true" if update.final else "false",
         }
+        writer = await self._room.local_participant.stream_text(
+            topic=CAPTION_TOPIC, attributes=attributes
+        )
+        if text:
+            await writer.write(text)
+        await writer.aclose()
 
-    async def _pump_input(
-        self,
-        ws: websockets.WebSocketClientProtocol,
-        setup_complete: asyncio.Event,
-    ) -> None:
-        """Read PCM from the speaker's track and forward to Gemini as base64."""
-        # Don't start streaming audio until Gemini acknowledges setup; otherwise
-        # the model has nothing telling it what to do with the bytes.
-        await setup_complete.wait()
-        sent = 0
-        mime = f"audio/pcm;rate={GEMINI_INPUT_SAMPLE_RATE}"
-        async for pcm in iter_pcm_for_gemini(self._speaker_track):
-            if self._closed.is_set():
-                return
-            b64 = base64.b64encode(pcm).decode("ascii")
-            msg = {
-                "realtimeInput": {
-                    "audio": {
-                        "mimeType": mime,
-                        "data": b64,
-                    }
-                }
-            }
-            await ws.send(json.dumps(msg))
-            sent += 1
-            if sent in (1, 50) or sent % 500 == 0:
-                logger.info(
-                    "gemini <- %s frames=%d (%s mic in)",
-                    self._target_lang,
-                    sent,
-                    self._speaker_identity,
-                )
-
-    async def _pump_output(
-        self,
-        ws: websockets.WebSocketClientProtocol,
-        setup_complete: asyncio.Event,
-    ) -> None:
-        """Receive Gemini translated audio + transcription, route into the room."""
-        audio_frames = 0
-        text_chunks = 0
-        async for raw in ws:
-            if self._closed.is_set():
-                return
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
-                logger.debug("ignoring non-JSON WS frame")
-                continue
-
-            if msg.get("setupComplete") is not None:
-                logger.info(
-                    "Gemini setup complete: %s -> %s",
-                    self._speaker_identity,
-                    self._target_lang,
-                )
-                self._consecutive_failures = 0
-                setup_complete.set()
-                continue
-
-            sc = msg.get("serverContent")
-            if not sc:
-                continue
-
-            # Translated audio frames.
-            model_turn = sc.get("modelTurn")
-            if model_turn is not None:
-                for part in model_turn.get("parts", []) or []:
-                    inline = part.get("inlineData")
-                    if inline and inline.get("data"):
-                        pcm = base64.b64decode(inline["data"])
-                        await push_pcm_to_source(self._audio_source, pcm)
-                        audio_frames += 1
-                        if audio_frames in (1, 10, 100) or audio_frames % 500 == 0:
-                            logger.info(
-                                "gemini -> %s frames=%d (%s -> %s)",
-                                self._target_lang,
-                                audio_frames,
-                                self._speaker_identity,
-                                self._target_lang,
-                            )
-
-            # Translated transcript -> text stream for the captions sidebar.
-            ot = sc.get("outputTranscription")
-            if ot and ot.get("text"):
-                await self._publish_transcript(ot["text"], final=False)
-                text_chunks += 1
-                if text_chunks in (1, 10) or text_chunks % 50 == 0:
-                    logger.info(
-                        "gemini transcript chunk #%d for %s -> %s: %r",
-                        text_chunks,
-                        self._speaker_identity,
-                        self._target_lang,
-                        ot["text"][:60],
-                    )
-
-            if sc.get("turnComplete"):
-                await self._publish_transcript("", final=True)
-
-    async def _publish_transcript(self, text: str, *, final: bool) -> None:
-        """Best-effort text-stream publish. Frontend filters by attributes."""
-        if not text and not final:
-            return
-        try:
-            # Send each chunk as its own text-stream message; frontend appends.
-            writer = await self._room.local_participant.stream_text(
-                topic="lk.translation",
-                sender_identity=self._speaker_identity,
-                attributes={
-                    "target_lang": self._target_lang,
-                    "source_identity": self._speaker_identity,
-                    "final": "true" if final else "false",
-                },
-            )
-            if text:
-                await writer.write(text)
-            await writer.aclose()
-        except Exception as exc:
-            logger.debug("text-stream publish failed: %s", exc)
+    async def _publish_status(self, status: Status) -> None:
+        await self._room.local_participant.set_attributes(
+            {agent_status_attr(self._speaker, self._target): status}
+        )

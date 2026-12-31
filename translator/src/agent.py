@@ -1,9 +1,15 @@
-"""LiveKit Agents entrypoint: dispatches the translation router into each room."""
+"""LiveKit Agents entrypoint: one translator per meeting room.
+
+The room name is the meeting ID. The worker fetches the meeting's settings
+(mode, glossary) from the web app's internal API, builds the engine
+instruction, and starts the translation router. It never converses with
+anyone: it only translates.
+"""
 
 from __future__ import annotations
 
 import logging
-import os
+import sys
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -13,48 +19,64 @@ from livekit.agents import (
     cli,
 )
 
+from api_client import InternalApi, MeetingNotFoundError
+from config import load_worker_settings
+from engines import MissingSettingsError
+from glossary import build_instruction
 from router import TranslationRouter
 
 logger = logging.getLogger("translator.agent")
 
 load_dotenv(".env.local")
 
-
 server = AgentServer()
 
+# Dispatch name. Must match TRANSLATOR_AGENT_NAME in src/lib/livekit.ts.
+AGENT_NAME = "gemini-translator"
 
-# Dispatch name. Must match TRANSLATOR_AGENT_NAME in src/app/api/token/route.ts.
-# We use a unique name (not "translator") so we don't collide with stale Cloud
-# Agents registered under common names — see git history for the diagnosis.
-@server.rtc_session(agent_name="gemini-translator")
+
+@server.rtc_session(agent_name=AGENT_NAME)
 async def translator_entrypoint(ctx: JobContext) -> None:
-    """One worker process per room. Subscribes to all human mic tracks and
-    publishes translator tracks based on per-participant `lang` attributes."""
     ctx.log_context_fields = {"room": ctx.room.name}
+    settings = load_worker_settings()  # checked at startup too; see __main__
+    api = InternalApi(base_url=settings.app_url, secret=settings.internal_api_secret)
 
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        logger.error("GEMINI_API_KEY is not set; refusing to start")
+    meeting_id = ctx.room.name
+    try:
+        meeting = await api.get_meeting(meeting_id)
+    except MeetingNotFoundError:
+        logger.warning("no meeting for room %s; not translating", meeting_id)
+        return
+    except Exception as exc:
+        logger.error("could not load meeting settings: %s", type(exc).__name__)
+        return
+    if meeting.status != "open":
+        logger.info("meeting %s has ended; not translating", meeting_id)
         return
 
     await ctx.connect(auto_subscribe=AutoSubscribe.AUDIO_ONLY)
 
-    # Surface a basic agent state so frontends can show "translator ready."
-    try:
-        await ctx.room.local_participant.set_attributes({"lk.agent.state": "listening"})
-    except Exception as exc:
-        logger.debug("set agent state attr failed: %s", exc)
-
-    router = TranslationRouter(ctx.room, gemini_api_key=api_key)
+    # The glossary is read when sessions open; edits apply as sessions are replaced.
+    router = TranslationRouter(
+        ctx.room,
+        factory=settings.engine_factory,
+        instruction=build_instruction(meeting.glossary),
+    )
     router.start()
-
-    async def _shutdown() -> None:
-        await router.aclose()
-
-    ctx.add_shutdown_callback(_shutdown)
-
-    logger.info("translation router ready for room=%s", ctx.room.name)
+    ctx.add_shutdown_callback(router.aclose)
+    logger.info(
+        "translator ready: room=%s mode=%s engine=%s",
+        meeting_id,
+        meeting.mode,
+        settings.engine_factory.label,
+    )
 
 
 if __name__ == "__main__":
+    try:
+        load_worker_settings()
+    except (MissingSettingsError, ValueError) as exc:
+        # Refuse to start, naming every missing variable (BUILD_PROMPT §5, §7).
+        print(f"translator: {exc}. Set them in translator/.env.local.", file=sys.stderr)
+        raise SystemExit(2) from exc
     cli.run_app(server)
