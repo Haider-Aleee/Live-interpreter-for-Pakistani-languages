@@ -1,0 +1,40 @@
+name: CI
+
+# Runs the same checks as `pnpm check`. Uses the fake engine and needs no
+# secrets, so it is safe on pull requests from forks.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check:web
+
+  worker:
+    runs-on: ubuntu-latest
+    env:
+      ENGINE: fake
+    defaults:
+      run:
+        working-directory: translator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --locked --dev # Python version from translator/.python-version
+      - run: uv run ruff check --output-format=github .
+      - run: uv run ruff format --check --diff .
+      - run: uv run pytest -v

@@ -10,7 +10,12 @@
     "dev:agent": "cd translator && uv run python src/agent.py dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:web": "pnpm run lint && pnpm run typecheck && pnpm run test",
+    "check:worker": "cd translator && uv run ruff check . && uv run ruff format --check . && uv run pytest -q",
+    "check": "pnpm run check:web && pnpm run check:worker"
   },
   "dependencies": {
     "@livekit/components-react": "^2.9.21",
@@ -28,6 +33,7 @@
     "concurrently": "^10.0.0",
     "eslint": "^9",
     "eslint-config-next": "16.3.8",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "^5.1.2"
   }
 }

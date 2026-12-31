@@ -40,3 +40,30 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# python
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# test output
+/playwright-report/
+/test-results/
+
+# never commit audio, clips or transcripts (BUILD_PROMPT §2.8)
+evals/clips/
+evals/out/
+*.wav
+*.pcm
+*.mp3
+*.m4a
+*.ogg
+*.flac
+*.webm
+transcripts/
+*.transcript.*
+exports/
+
+# local Claude Code settings
+.claude/settings.local.json

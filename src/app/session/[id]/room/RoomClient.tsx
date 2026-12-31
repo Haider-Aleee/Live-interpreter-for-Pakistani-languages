@@ -41,6 +41,9 @@ export default function RoomClient({ sessionId }: { sessionId: string }) {
       router.replace(`/session/${sessionId}`);
       return;
     }
+    // Template code: Phase 3 replaces sessionStorage with the server-issued
+    // join token, which removes this effect.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setDisplayName(name);
     setInitialLang(lang);
   }, [router, sessionId]);

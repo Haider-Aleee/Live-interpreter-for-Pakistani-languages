@@ -173,7 +173,7 @@ class GeminiSession:
                 try:
                     await asyncio.wait_for(self._closed.wait(), timeout=delay)
                     return  # closed during backoff
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
 
     async def _connect_and_pump(self) -> None:

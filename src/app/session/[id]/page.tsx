@@ -24,6 +24,8 @@ export default function PreFlightPage({
     if (typeof window === "undefined") return;
     const savedName = window.sessionStorage.getItem(STORAGE_KEY_NAME);
     const savedLang = window.sessionStorage.getItem(STORAGE_KEY_LANG);
+    // Template code, replaced by the Phase 3 join screen.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (savedName) setDisplayName(savedName);
     if (savedLang) setLang(savedLang);
   }, []);
