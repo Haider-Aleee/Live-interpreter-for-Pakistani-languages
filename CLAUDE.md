@@ -14,7 +14,9 @@ The approved brief is `BUILD_PROMPT.md`; departures from it are recorded in `doc
 | Worker checks only | `pnpm check:worker` (ruff check, ruff format check, pytest) |
 | Install everything | `pnpm install` then `cd translator && uv sync` |
 | Run web + worker locally | `pnpm dev` |
+| Language test (see `evals/README.md`) | `cd translator && uv run python ../evals/run_eval.py --manifest ../evals/clips/manifest.csv` |
 
+Python runs only inside `translator/.venv` (uv-managed); the eval tool uses the same environment.
 Requirements: Node 22+, pnpm (version pinned in `package.json`), uv. The worker uses
 Python 3.12 from `translator/.python-version`; uv downloads it if needed.
 

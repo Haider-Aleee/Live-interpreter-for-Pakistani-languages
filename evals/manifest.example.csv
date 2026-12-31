@@ -1,0 +1,6 @@
+clip_id,file,source_lang,target_lang,category,consent,sentences,english_words,reference_text
+s01_plain_01,s01_plain_01.m4a,ur,en,plain_urdu,yes,1,,آج کا اجلاس تین بجے شروع ہوگا۔
+s01_mixed_01,s01_mixed_01.m4a,ur,en,mixed_urdu_english,yes,1,meeting;budget;approve,آج کی meeting میں budget approve کرنا ہے۔
+s02_punjabi_01,s02_punjabi_01.m4a,pa,en,punjabi,yes,1,meeting;budget,اج دی meeting وچ budget تے گل کرنی اے۔
+s02_names_01,s02_names_01.m4a,ur,en,names_numbers,yes,1,BISP,15 مارچ کو BISP کے دفتر میں ڈھائی لاکھ روپے جمع ہوئے۔
+s03_en_01,s03_en_01.m4a,en,ur,plain_english,yes,1,,The report is due on Friday.
