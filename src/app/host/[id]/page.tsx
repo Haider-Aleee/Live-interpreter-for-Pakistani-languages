@@ -5,7 +5,9 @@ import QRCode from "qrcode";
 import { isMeetingOpen } from "@/lib/data/types";
 import { requireHostPage } from "@/lib/host-page";
 import { uuidSchema } from "@/lib/schemas";
+import GlossaryEditor from "./GlossaryEditor";
 import ShareView from "./ShareView";
+import TranscriptView from "./TranscriptView";
 
 export const metadata: Metadata = { title: "Share meeting · Live Interpreter" };
 
@@ -23,10 +25,12 @@ export default async function MeetingPage({ params }: { params: Promise<{ id: st
   const meeting = await b.store.getMeetingForHost(host.id, id);
   if (!meeting) notFound();
 
+  const lines = (await b.store.listTranscript(host.id, meeting.id)) ?? [];
   const link = `${await baseUrl()}/session/${meeting.joinCode}`;
   const qrSvg = await QRCode.toString(link, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
 
   return (
+    <>
     <ShareView
       meeting={{
         id: meeting.id,
@@ -40,5 +44,10 @@ export default async function MeetingPage({ params }: { params: Promise<{ id: st
       link={link}
       qrSvg={qrSvg}
     />
+    <div className="container" style={{ margin: "0 auto", padding: "0 24px 64px" }}>
+      <GlossaryEditor meetingId={meeting.id} initial={meeting.glossary} />
+      <TranscriptView meetingId={meeting.id} lines={lines} isTranscriptSaved={meeting.isTranscriptSaved} />
+    </div>
+    </>
   );
 }

@@ -48,8 +48,14 @@ _AUDIO_KIND = rtc.TrackKind.KIND_AUDIO
 
 def _router_with(participants):
     room = _fake_room(participants)
+
+    async def no_instruction() -> str:
+        return ""
+
     router = TranslationRouter(
-        room=room, factory=load_engine_factory({"ENGINE": "fake"}), instruction=""
+        room=room,
+        factory=load_engine_factory({"ENGINE": "fake"}),
+        instruction_provider=no_instruction,
     )
     # Skip room.on() wiring; emulate the "tracks already subscribed" backfill.
     for p in participants:

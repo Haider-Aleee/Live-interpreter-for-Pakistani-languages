@@ -17,7 +17,8 @@ function toLogin(request: NextRequest) {
 export async function proxy(request: NextRequest) {
   const isHostPage = request.nextUrl.pathname.startsWith("/host");
 
-  if (process.env.BACKEND === "memory" && process.env.NODE_ENV !== "production") {
+  const devBackend = process.env.BACKEND === "memory" || process.env.BACKEND === "local";
+  if (devBackend && process.env.NODE_ENV !== "production") {
     if (isHostPage && !request.cookies.get(FAKE_HOST_COOKIE)) return toLogin(request);
     return NextResponse.next();
   }

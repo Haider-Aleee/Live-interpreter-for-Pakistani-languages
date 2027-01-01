@@ -11,8 +11,11 @@ import {
   type Meeting,
   type MeetingStore,
   type MeetingWithGlossary,
+  type NewFlag,
   type NewMeeting,
+  type NewSegment,
   type Participant,
+  type TranscriptLine,
 } from "./types";
 
 interface MeetingRow {
@@ -241,6 +244,105 @@ export class SupabaseStore implements MeetingStore {
       .maybeSingle<ParticipantRow>();
     if (error) fail("read participant", error);
     return data ? toParticipant(data) : null;
+  }
+
+  async participantIds(meetingId: string) {
+    const { data, error } = await this.db.from("participants").select("id").eq("meeting_id", meetingId);
+    if (error) fail("list participants", error);
+    return new Set((data ?? []).map((r) => r.id as string));
+  }
+
+  async saveSegments(segments: NewSegment[]) {
+    if (segments.length === 0) return 0;
+    const { data, error } = await this.db
+      .from("segments")
+      .upsert(
+        segments.map((s) => ({
+          id: s.id,
+          meeting_id: s.meetingId,
+          participant_id: s.participantId,
+          source_lang: s.sourceLang,
+          target_lang: s.targetLang,
+          source_text: s.sourceText,
+          target_text: s.targetText,
+          first_audio_ms: s.firstAudioMs,
+          engine: s.engine,
+          spoken_at: s.spokenAt,
+        })),
+        { onConflict: "id", ignoreDuplicates: true },
+      )
+      .select("id");
+    if (error) fail("save segments", error);
+    return (data ?? []).length;
+  }
+
+  async getSegmentMeetingId(segmentId: string) {
+    const { data, error } = await this.db
+      .from("segments")
+      .select("meeting_id")
+      .eq("id", segmentId)
+      .maybeSingle<{ meeting_id: string }>();
+    if (error) fail("read segment", error);
+    return data?.meeting_id ?? null;
+  }
+
+  async upsertFlag(flag: NewFlag) {
+    const { error } = await this.db.from("flags").upsert(
+      {
+        segment_id: flag.segmentId,
+        participant_id: flag.participantId,
+        reason: flag.reason,
+        correction: flag.correction,
+        created_at: new Date().toISOString(),
+      },
+      { onConflict: "segment_id,participant_id" },
+    );
+    if (error) fail("save flag", error);
+  }
+
+  async listTranscript(hostId: string, meetingId: string): Promise<TranscriptLine[] | null> {
+    const owner = await this.db
+      .from("meetings")
+      .select("id")
+      .eq("id", meetingId)
+      .eq("host_id", hostId)
+      .maybeSingle();
+    if (owner.error) fail("read meeting", owner.error);
+    if (!owner.data) return null;
+    const { data, error } = await this.db
+      .from("segments")
+      .select(
+        "id, spoken_at, source_lang, target_lang, source_text, target_text, first_audio_ms, participant:participants(display_name), flags(reason, correction)",
+      )
+      .eq("meeting_id", meetingId)
+      .order("spoken_at")
+      .limit(5000);
+    if (error) fail("read transcript", error);
+    type Row = {
+      id: string;
+      spoken_at: string;
+      source_lang: LangCode;
+      target_lang: LangCode;
+      source_text: string | null;
+      target_text: string | null;
+      first_audio_ms: number | null;
+      participant: { display_name: string } | { display_name: string }[] | null;
+      flags: { reason: TranscriptLine["flags"][number]["reason"]; correction: string | null }[] | null;
+    };
+    return ((data ?? []) as unknown as Row[]).map((r) => {
+      const p = Array.isArray(r.participant) ? r.participant[0] : r.participant;
+      return {
+        id: r.id,
+        spokenAt: r.spoken_at,
+        speakerName: p?.display_name ?? null,
+        sourceLang: r.source_lang,
+        targetLang: r.target_lang,
+        sourceText: r.source_text,
+        targetText: r.target_text,
+        firstAudioMs: r.first_audio_ms,
+        flags: r.flags ?? [],
+      };
+    });
   }
 
   async updateParticipant(id: string, patch: Pick<Participant, "displayName" | "lang">) {

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 from livekit import rtc
 
@@ -17,6 +18,7 @@ from config import (
 )
 from engines.base import EngineFactory
 from session import LiveKitTranslationSession
+from transcript import SegmentRecord
 
 logger = logging.getLogger("translator.router")
 
@@ -37,11 +39,17 @@ class TranslationRouter:
     """
 
     def __init__(
-        self, room: rtc.Room, factory: EngineFactory, instruction: str
+        self,
+        room: rtc.Room,
+        factory: EngineFactory,
+        instruction_provider: Callable[[], Awaitable[str]],
+        on_segment: Callable[[SegmentRecord], None] | None = None,
     ) -> None:
         self._room = room
         self._factory = factory
-        self._instruction = instruction
+        # Read when each session opens, so glossary edits reach new sessions.
+        self._instruction_provider = instruction_provider
+        self._on_segment = on_segment
 
         # Per-speaker mic track that is currently subscribed and unmuted.
         self._speaker_tracks: dict[str, rtc.RemoteAudioTrack] = {}
@@ -184,9 +192,11 @@ class TranslationRouter:
                     room=self._room,
                     speaker_identity=speaker_identity,
                     speaker_track=track,
+                    source_lang=self._speaker_lang(speaker_identity),
                     target_lang=target_lang,
                     factory=self._factory,
-                    instruction=self._instruction,
+                    instruction=await self._instruction_provider(),
+                    on_segment=self._on_segment,
                 )
                 self._sessions[key] = session
                 try:
@@ -199,6 +209,10 @@ class TranslationRouter:
                         type(exc).__name__,
                     )
                     self._sessions.pop(key, None)
+
+    def _speaker_lang(self, identity: str) -> str:
+        p = self._room.remote_participants.get(identity)
+        return (p.attributes or {}).get(PARTICIPANT_LANG_ATTR, "") if p else ""
 
     def _teardown_is_immediate(self, key: SessionKey) -> bool:
         """True when no listener uses the session's target language."""

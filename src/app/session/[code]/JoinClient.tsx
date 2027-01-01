@@ -89,6 +89,7 @@ export default function JoinClient({ info, punjabiEnabled }: { info: JoinInfo; p
         serverUrl: body.serverUrl,
         meetingTitle: body.meeting.title,
         mode: body.meeting.mode,
+        isTranscriptSaved: body.meeting.isTranscriptSaved,
         inviteUrl: `${window.location.origin}/session/${info.code}`,
         lang: langValue,
       });

@@ -6,8 +6,11 @@ import {
   type Meeting,
   type MeetingStore,
   type MeetingWithGlossary,
+  type NewFlag,
   type NewMeeting,
+  type NewSegment,
   type Participant,
+  type TranscriptLine,
 } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -16,6 +19,8 @@ export class MemoryStore implements MeetingStore {
   meetings = new Map<string, Meeting>();
   glossaries = new Map<string, GlossaryTerm[]>();
   participants = new Map<string, Participant>();
+  segments = new Map<string, NewSegment>();
+  flags = new Map<string, NewFlag & { createdAt: string }>();
 
   async createMeeting(input: NewMeeting): Promise<MeetingWithGlossary> {
     if ([...this.meetings.values()].some((m) => m.joinCode === input.joinCode)) {
@@ -75,6 +80,11 @@ export class MemoryStore implements MeetingStore {
     this.meetings.delete(id);
     this.glossaries.delete(id);
     for (const [pid, p] of this.participants) if (p.meetingId === id) this.participants.delete(pid);
+    for (const [sid, s] of this.segments) {
+      if (s.meetingId !== id) continue;
+      this.segments.delete(sid);
+      for (const [fid, f] of this.flags) if (f.segmentId === sid) this.flags.delete(fid);
+    }
     return true;
   }
 
@@ -107,5 +117,47 @@ export class MemoryStore implements MeetingStore {
     if (!p) return null;
     Object.assign(p, patch);
     return p;
+  }
+
+  async participantIds(meetingId: string) {
+    return new Set([...this.participants.values()].filter((p) => p.meetingId === meetingId).map((p) => p.id));
+  }
+
+  async saveSegments(segments: NewSegment[]) {
+    let added = 0;
+    for (const s of segments) {
+      if (this.segments.has(s.id)) continue;
+      this.segments.set(s.id, { ...s });
+      added++;
+    }
+    return added;
+  }
+
+  async getSegmentMeetingId(segmentId: string) {
+    return this.segments.get(segmentId)?.meetingId ?? null;
+  }
+
+  async upsertFlag(flag: NewFlag) {
+    this.flags.set(`${flag.segmentId}:${flag.participantId}`, { ...flag, createdAt: new Date().toISOString() });
+  }
+
+  async listTranscript(hostId: string, meetingId: string): Promise<TranscriptLine[] | null> {
+    if (!this.owned(hostId, meetingId)) return null;
+    return [...this.segments.values()]
+      .filter((s) => s.meetingId === meetingId)
+      .sort((a, b) => a.spokenAt.localeCompare(b.spokenAt))
+      .map((s) => ({
+        id: s.id,
+        spokenAt: s.spokenAt,
+        speakerName: s.participantId ? (this.participants.get(s.participantId)?.displayName ?? null) : null,
+        sourceLang: s.sourceLang,
+        targetLang: s.targetLang,
+        sourceText: s.sourceText,
+        targetText: s.targetText,
+        firstAudioMs: s.firstAudioMs,
+        flags: [...this.flags.values()]
+          .filter((f) => f.segmentId === s.id)
+          .map((f) => ({ reason: f.reason, correction: f.correction })),
+      }));
   }
 }

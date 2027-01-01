@@ -53,4 +53,41 @@ export type JoinRequest = z.infer<typeof joinRequestSchema>;
 
 export const uuidSchema = z.uuid();
 
+const longText = z.string().max(10_000).nullable();
+
+export const segmentBatchSchema = z.object({
+  meetingId: z.uuid(),
+  segments: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        participantId: z.string().max(64).nullable(),
+        sourceLang: langSchema,
+        targetLang: langSchema,
+        sourceText: longText,
+        targetText: longText,
+        firstAudioMs: z.number().int().min(0).max(600_000).nullable(),
+        engine: z.string().min(1).max(100),
+        spokenAt: z.iso.datetime({ offset: true }),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+export type SegmentBatch = z.infer<typeof segmentBatchSchema>;
+
+export const FLAG_REASONS = ["meaning", "missing", "name", "audio"] as const;
+
+export const flagSchema = z.object({
+  segmentId: z.uuid(),
+  reason: z.enum(FLAG_REASONS),
+  correction: z
+    .string()
+    .transform((s) => s.trim())
+    .pipe(z.string().max(500))
+    .optional()
+    .transform((s) => (s ? s : null)),
+});
+export type FlagInput = z.infer<typeof flagSchema>;
+
 export const loginSchema = z.object({ email: z.email() });

@@ -12,6 +12,7 @@ export interface RoomSession {
   serverUrl: string;
   meetingTitle: string;
   mode: "online" | "room";
+  isTranscriptSaved: boolean;
   inviteUrl: string;
   lang: string;
 }

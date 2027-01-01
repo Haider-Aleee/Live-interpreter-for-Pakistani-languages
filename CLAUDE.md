@@ -14,7 +14,7 @@ The approved brief is `BUILD_PROMPT.md`; departures from it are recorded in `doc
 | Browser tests only | `pnpm test:e2e` (Playwright; first run `pnpm exec playwright install chromium`) |
 | Worker checks only | `pnpm check:worker` (ruff check, ruff format check, pytest) |
 | Install everything | `pnpm install` then `cd translator && uv sync` |
-| Run web + worker locally | `pnpm dev` |
+| Run web + worker locally | `pnpm dev` (`BACKEND=local` trial: `docs/local-trial.md`) |
 | Language test (see `evals/README.md`) | `cd translator && uv run python ../evals/run_eval.py --manifest ../evals/clips/manifest.csv` |
 
 Python runs only inside `translator/.venv` (uv-managed); the eval tool uses the same environment.
@@ -29,8 +29,8 @@ so they need no credentials and cost nothing. CI (`.github/workflows/ci.yml`) ru
 - Translation model: one module in `translator/src/engines/` plus one registry line;
   see `translator/src/engines/README.md`.
 - Database, host sign-in, LiveKit: one module each behind the contracts in `src/lib/`;
-  `src/lib/backend.ts` is the only file that names them. `BACKEND=memory` is the test set
-  (refused in production).
+  `src/lib/backend.ts` is the only file that names them. `BACKEND=memory` is the test set,
+  `BACKEND=local` the one-machine trial (real LiveKit, in-memory data); both refused in production.
 
 ## Rules that must always hold
 

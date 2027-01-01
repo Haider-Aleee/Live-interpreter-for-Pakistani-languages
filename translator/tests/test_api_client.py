@@ -67,3 +67,32 @@ def test_meeting_id_is_path_safe():
     api = InternalApi(base_url="http://x", secret="s")
     with pytest.raises(ValueError):
         api._url("../admin")
+
+
+class PostHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        SEEN["post_path"] = self.path
+        SEEN["post_auth"] = self.headers.get("Authorization")
+        SEEN["post_body"] = json.loads(self.rfile.read(length))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"saved": 1}')
+
+    def log_message(self, *args):
+        pass
+
+
+async def test_post_segments():
+    httpd = HTTPServer(("127.0.0.1", 0), PostHandler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        api = InternalApi(base_url=f"http://127.0.0.1:{httpd.server_port}", secret="s")
+        await api.post_segments("m1", [{"id": "x"}])
+    finally:
+        httpd.shutdown()
+    assert SEEN["post_path"] == "/api/internal/segments"
+    assert SEEN["post_auth"] == "Bearer s"
+    assert SEEN["post_body"] == {"meetingId": "m1", "segments": [{"id": "x"}]}

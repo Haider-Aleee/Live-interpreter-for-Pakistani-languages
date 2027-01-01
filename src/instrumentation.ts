@@ -4,7 +4,7 @@ export async function register() {
   const { getBackend, MissingEnvError } = await import("./lib/backend");
   try {
     const b = getBackend();
-    if (b.kind === "memory") console.warn("BACKEND=memory: test backend, data is not saved");
+    if (b.kind !== "cloud") console.warn(`BACKEND=${b.kind}: meetings are kept in memory and lost on restart`);
   } catch (e) {
     if (e instanceof MissingEnvError) console.error(e.message);
     else throw e;

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useRemoteParticipants, useTextStream } from "@livekit/components-react";
 import { CAPTION_TOPIC } from "@/lib/config";
 import { containsGurmukhi, getLanguage } from "@/lib/languages";
+import FlagButton from "./FlagButton";
 
 interface Line {
   id: string;
@@ -23,10 +24,12 @@ export default function CaptionsSidebar({
   open,
   onClose,
   myLang,
+  allowCorrection,
 }: {
   open: boolean;
   onClose: () => void;
   myLang: string;
+  allowCorrection: boolean;
 }) {
   const { textStreams } = useTextStream(CAPTION_TOPIC);
   const remotes = useRemoteParticipants();
@@ -101,6 +104,7 @@ export default function CaptionsSidebar({
                       {line.text.trim()}
                     </p>
                   )}
+                  <FlagButton segmentId={line.id} allowCorrection={allowCorrection} />
                 </div>
               );
             })

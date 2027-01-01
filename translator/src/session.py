@@ -20,6 +20,7 @@ import random
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from datetime import UTC, datetime
 from typing import Literal
 
 from livekit import rtc
@@ -34,6 +35,7 @@ from config import (
 )
 from engines.base import INPUT_CHUNK_MS, EngineFactory, TranslationEngine
 from segments import CaptionUpdate, Segmenter
+from transcript import SegmentRecord
 
 logger = logging.getLogger("translator.session")
 
@@ -262,13 +264,18 @@ class LiveKitTranslationSession:
         room: rtc.Room,
         speaker_identity: str,
         speaker_track: rtc.RemoteAudioTrack,
+        source_lang: str,
         target_lang: str,
         factory: EngineFactory,
         instruction: str,
+        on_segment: Callable[[SegmentRecord], None] | None = None,
     ) -> None:
         self._room = room
         self._speaker = speaker_identity
+        self._source_lang = source_lang
         self._target = target_lang
+        self._engine_label = factory.label
+        self._on_segment = on_segment
         self._source = make_audio_source()
         self._track_sid: str | None = None
         self._task: asyncio.Task | None = None
@@ -309,6 +316,8 @@ class LiveKitTranslationSession:
         logger.info("closed %s", translation_track_name(self._speaker, self._target))
 
     async def _publish_caption(self, update: CaptionUpdate) -> None:
+        if update.kind == "end" and self._on_segment is not None:
+            self._record(update)
         text = "" if update.kind == "end" else update.text
         attributes = {
             "target_lang": self._target,
@@ -323,6 +332,26 @@ class LiveKitTranslationSession:
         if text:
             await writer.write(text)
         await writer.aclose()
+
+    def _record(self, update: CaptionUpdate) -> None:
+        started_ago = max(0.0, time.monotonic() - update.started_at)
+        spoken_at = datetime.fromtimestamp(time.time() - started_ago, tz=UTC)
+        try:
+            self._on_segment(  # type: ignore[misc]
+                SegmentRecord(
+                    id=update.segment_id,
+                    participant_id=self._speaker,
+                    source_lang=self._source_lang,
+                    target_lang=self._target,
+                    source_text=update.source_text,
+                    target_text=update.target_text,
+                    first_audio_ms=None,
+                    engine=self._engine_label,
+                    spoken_at=spoken_at.isoformat(),
+                )
+            )
+        except Exception as exc:
+            logger.debug("segment record failed: %s", type(exc).__name__)
 
     async def _publish_status(self, status: Status) -> None:
         await self._room.local_participant.set_attributes(

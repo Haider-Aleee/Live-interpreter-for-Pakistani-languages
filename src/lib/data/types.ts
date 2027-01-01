@@ -53,6 +53,40 @@ export interface NewMeeting {
   glossary: GlossaryTerm[];
 }
 
+export type FlagReason = "meaning" | "missing" | "name" | "audio";
+
+export interface NewSegment {
+  id: string;
+  meetingId: string;
+  participantId: string | null;
+  sourceLang: LangCode;
+  targetLang: LangCode;
+  sourceText: string | null;
+  targetText: string | null;
+  firstAudioMs: number | null;
+  engine: string;
+  spokenAt: string;
+}
+
+export interface NewFlag {
+  segmentId: string;
+  participantId: string;
+  reason: FlagReason;
+  correction: string | null;
+}
+
+export interface TranscriptLine {
+  id: string;
+  spokenAt: string;
+  speakerName: string | null;
+  sourceLang: LangCode;
+  targetLang: LangCode;
+  sourceText: string | null;
+  targetText: string | null;
+  firstAudioMs: number | null;
+  flags: { reason: FlagReason; correction: string | null }[];
+}
+
 export class JoinCodeTakenError extends Error {}
 
 export interface MeetingStore {
@@ -74,6 +108,17 @@ export interface MeetingStore {
     id: string,
     patch: Pick<Participant, "displayName" | "lang">,
   ): Promise<Participant | null>;
+  participantIds(meetingId: string): Promise<Set<string>>;
+
+  // Segments and flags. Callers enforce the transcript setting before saving.
+  /** Saves new segments; ids already saved are left unchanged. Returns how many were new. */
+  saveSegments(segments: NewSegment[]): Promise<number>;
+  /** The meeting a segment belongs to, or null if it is not saved (yet). */
+  getSegmentMeetingId(segmentId: string): Promise<string | null>;
+  /** One flag per (segment, participant); a second flag replaces the first. */
+  upsertFlag(flag: NewFlag): Promise<void>;
+  /** The host's own meeting transcript, oldest first, or null if not theirs. */
+  listTranscript(hostId: string, meetingId: string): Promise<TranscriptLine[] | null>;
 }
 
 export function isMeetingOpen(m: Meeting, now = new Date()): boolean {

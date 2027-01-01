@@ -97,7 +97,12 @@ export default function InCall({ session, onLeave }: { session: RoomSession; onL
         />
       </div>
 
-      <CaptionsSidebar open={captionsOpen} onClose={() => setCaptionsOpen(false)} myLang={lang} />
+      <CaptionsSidebar
+        open={captionsOpen}
+        onClose={() => setCaptionsOpen(false)}
+        myLang={lang}
+        allowCorrection={session.isTranscriptSaved}
+      />
     </div>
   );
 }

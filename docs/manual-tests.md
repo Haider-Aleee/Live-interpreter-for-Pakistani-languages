@@ -66,3 +66,10 @@ Each phase adds its steps here.
 6. End the meeting from the share page. Expected: people in it see "Meeting ended"; the link
    now shows "Meeting ended".
 7. Try to join a sixth person. Expected: "This meeting is full (5 people)."
+
+## Phase 5: glossary, transcripts and flags
+
+Follow `docs/local-trial.md` steps 1 to 9 (local trial), or the same steps against the
+Supabase test project. Expected results are listed under each step there. In addition, with
+Supabase: delete a meeting from the share page, then check in the Supabase table editor that
+its rows are gone from `participants`, `segments` and `flags`.

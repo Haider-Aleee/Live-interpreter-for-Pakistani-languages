@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -24,6 +25,9 @@ from config import load_worker_settings
 from engines import MissingSettingsError
 from glossary import build_instruction
 from router import TranslationRouter
+from transcript import SegmentRecorder
+
+GLOSSARY_CACHE_S = 20.0
 
 logger = logging.getLogger("translator.agent")
 
@@ -56,14 +60,39 @@ async def translator_entrypoint(ctx: JobContext) -> None:
 
     await ctx.connect(auto_subscribe=AutoSubscribe.AUDIO_ONLY)
 
-    # The glossary is read when sessions open; edits apply as sessions are replaced.
+    # The glossary is read when each session opens, so a host's edit reaches
+    # sessions as they are replaced (cached briefly to spare the API).
+    cache = {"at": time.monotonic(), "instruction": build_instruction(meeting.glossary)}
+
+    async def instruction_provider() -> str:
+        if time.monotonic() - cache["at"] > GLOSSARY_CACHE_S:
+            try:
+                latest = await api.get_meeting(meeting_id)
+                cache["instruction"] = build_instruction(latest.glossary)
+            except Exception as exc:
+                logger.warning("glossary refresh failed: %s", type(exc).__name__)
+            cache["at"] = time.monotonic()
+        return cache["instruction"]
+
+    # Finished lines go to the web app; text is dropped unless transcripts are saved.
+    recorder = SegmentRecorder(
+        api, meeting_id=meeting_id, save_text=meeting.save_transcript
+    )
+    recorder.start()
+
     router = TranslationRouter(
         ctx.room,
         factory=settings.engine_factory,
-        instruction=build_instruction(meeting.glossary),
+        instruction_provider=instruction_provider,
+        on_segment=recorder.record,
     )
     router.start()
-    ctx.add_shutdown_callback(router.aclose)
+
+    async def shutdown() -> None:
+        await router.aclose()
+        await recorder.aclose()
+
+    ctx.add_shutdown_callback(shutdown)
     logger.info(
         "translator ready: room=%s mode=%s engine=%s",
         meeting_id,

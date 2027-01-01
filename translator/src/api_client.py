@@ -58,6 +58,26 @@ class InternalApi:
         data = await asyncio.to_thread(self._get_json, url)
         return MeetingConfig.model_validate(data)
 
+    async def post_segments(self, meeting_id: str, segments: list[dict]) -> None:
+        url = f"{self._base}/api/internal/segments"
+        body = json.dumps({"meetingId": meeting_id, "segments": segments}).encode(
+            "utf-8"
+        )
+        await asyncio.to_thread(self._post_json, url, body)
+
+    def _post_json(self, url: str, body: bytes) -> None:
+        req = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self._secret}",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            resp.read()
+
     def _get_json(self, url: str) -> object:
         req = urllib.request.Request(
             url,
