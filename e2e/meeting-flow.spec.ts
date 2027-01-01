@@ -7,6 +7,8 @@ import { expect, test } from "@playwright/test";
  * in a separate browser context joins with that link.
  */
 test("host creates and shares a meeting; a guest joins with the link", async ({ browser, baseURL }) => {
+  // The first test compiles every page in the dev server, which can take over a minute.
+  test.setTimeout(150_000);
   const hostId = randomUUID();
   const host = await browser.newContext();
   await host.addCookies([{ name: "e2e_host", value: hostId, url: baseURL! }]);
